@@ -1,7 +1,7 @@
 // FreeHell — service worker
 // Subí la versión (v2, v3…) en cada publicación para que los celulares
 // descarten la caché vieja y tomen los archivos nuevos.
-const CACHE_VERSION = 'freehell-v2';
+const CACHE_VERSION = 'freehell-v3';
 const APP_SHELL = [
   './',
   './index.html',
@@ -10,10 +10,10 @@ const APP_SHELL = [
   './js/db.js',
   './js/utils.js',
   './manifest.webmanifest',
-  './icons/icon-180.png',
-  './icons/icon-192.png',
-  './icons/icon-512.png',
-  './icons/icon-maskable-512.png',
+  './icons/logo-180.png',
+  './icons/logo-192.png',
+  './icons/logo-512.png',
+  './icons/logo-maskable-512.png',
 ];
 
 self.addEventListener('install', (event) => {
