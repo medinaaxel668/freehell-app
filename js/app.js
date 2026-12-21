@@ -308,14 +308,16 @@ function sizeFilterHtml(f, action) {
 }
 function garmentCard(g, { sell = false } = {}) {
   const st = stockState(g);
-  return `<div class="garment${st.id === 'sin' ? ' out' : ''}" data-garment="${g.id}">
+  const inCart = sell ? state.cart.filter((i) => i.garmentId === g.id).reduce((a, i) => a + i.qty, 0) : 0;
+  return `<div class="garment${st.id === 'sin' ? ' out' : ''}${inCart ? ' in-cart' : ''}" data-garment="${g.id}">
     ${photoHtml(g)}
     <button class="info" data-action="${sell ? 'sell-pick' : 'garment-detail'}" data-id="${g.id}" style="text-align:left">
       <span class="name">${esc(g.name)} · ${esc(g.color)}</span>
       <span class="small muted">${esc(catName(g.categoryId))}</span>
       <span class="price">${money(g.price)}</span>
       <span class="sizes">${esc(sizesLabel(g) || 'sin talles')}</span>
-      <span class="tag ${st.id}">${st.label}</span>
+      ${inCart ? `<span class="tag in-cart-tag">En el carrito · ${inCart}</span>`
+                : `<span class="tag ${st.id}">${st.label}</span>`}
     </button>
     ${sell ? '' : `<div class="actions">
       <button class="mini-btn" data-action="garment-edit" data-id="${g.id}" aria-label="Editar">${icon('edit')}</button>

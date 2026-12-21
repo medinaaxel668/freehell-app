@@ -346,3 +346,10 @@ html[data-theme="dark"] .change-result .amount { color: #e8a9ba; }
 
 .link-btn { color: var(--brand); font-weight: 700; font-size: 13px; padding: 4px 0 0; text-align: left; }
 html[data-theme="dark"] .link-btn { color: #e8a9ba; }
+
+.garment.in-cart { border-color: #e75480; box-shadow: 0 0 0 1px rgba(231,84,128,.55), 0 0 14px rgba(231,84,128,.38), 0 0 30px rgba(231,84,128,.16); }
+.tag.in-cart-tag { background: var(--brand); color: #fff; }
+
+.cart-item { display: grid; grid-template-columns: 52px 1fr auto; align-items: start; }
+.cart-item img, .cart-item .photo-placeholder { grid-row: 1 / 3; }
+.cart-item .stepper { grid-column: 2 / 4; }
