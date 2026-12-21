@@ -1,7 +1,7 @@
 // FreeHell — base de datos local (Dexie / IndexedDB)
 //
 // FASE 1: solo local, sin sincronización.
-// FASE 2 (Dexie Cloud): cuando exista la base de FreeHell en Dexie Cloud,
+// SINCRONIZACIÓN (Dexie Cloud): cuando exista la base de FreeHell en Dexie Cloud,
 // se agrega el addon y la URL acá abajo (ver bloque comentado al final del
 // constructor). Las tablas ya están pensadas para sincronizar: ids propios
 // con prefijo + timestamp (no autoincrementales de un solo dispositivo) y
@@ -14,7 +14,7 @@ import Dexie from 'https://esm.sh/dexie@^4.4.5?target=es2022';
 // import dexieCloud from 'https://esm.sh/dexie-cloud-addon@4.4.15?deps=dexie@^4.4.5&target=es2022';
 
 export const db = new Dexie('freehell', {
-  // addons: [dexieCloud], // <- fase 2
+  // addons: [dexieCloud], // <- sincronización
 });
 
 db.version(1).stores({
@@ -33,7 +33,7 @@ db.version(1).stores({
   jarMovements: 'id, jar, date, refId',
   // Clave/valor: comisiones, saldos iniciales de frascos, marca del círculo…
   settings: 'key',
-  // ---- Tablas de fases siguientes (ya creadas para no migrar después) ----
+  // ---- Mercadería, gastos y préstamos ----
   // Pedidos a proveedores: supplier, items, shipping, total, status
   // (pendiente/recibido), invoice Blob, jar, date. Sin "quién lo cargó".
   orders: 'id, date, status, supplier',
@@ -45,7 +45,7 @@ db.version(1).stores({
   loans: 'id, firstDue',
 });
 
-// Fase 2 — sincronización (NO activar hasta crear la base FreeHell):
+// Sincronización (NO activar hasta crear la base FreeHell):
 // db.cloud.configure({
 //   databaseUrl: 'https://XXXX.dexie.cloud', // URL de la base FreeHell
 //   requireAuth: true,

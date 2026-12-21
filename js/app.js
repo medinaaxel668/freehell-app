@@ -1,5 +1,5 @@
-// FreeHell — app fase 1: Inicio, Catálogo y Vender con datos locales.
-// Mercadería, Gastos, Préstamos, Frascos completos y Resumen: fase 2.
+// FreeHell — Inicio, Catálogo, Vender, Mercadería, Gastos, Préstamos,
+// Frascos y Resumen con datos locales. Sincronización: fase siguiente.
 import {
   db, newId, seedIfEmpty, getSettings, saveSetting,
   JARS, PAYMENT_METHODS,
@@ -41,7 +41,9 @@ const icon = (name) =>
 const state = {
   view: 'inicio',
   garments: [], categories: [], sales: [], movements: [], expenses: [], loans: [],
-  settings: null,
+  orders: [], expenseCategories: [], settings: null, returnTo: 'inicio',
+  gastos: { kind: 'todos', categoryId: 'todas' },
+  resumen: { period: 'mes' },
   seller: localStorage.getItem('freehell-seller') || 'Axel',
   catalog: { q: '', cat: 'todas', size: '', onlyAvailable: false },
   sell: { q: '', cat: 'todas', size: '' },
@@ -51,13 +53,19 @@ const state = {
 };
 
 async function loadData() {
-  const [garments, categories, sales, movements, expenses, loans, settings] = await Promise.all([
-    db.garments.toArray(), db.categories.toArray(), db.sales.toArray(),
-    db.jarMovements.toArray(), db.expenses.toArray(), db.loans.toArray(), getSettings(),
-  ]);
-  Object.assign(state, { garments, categories, sales, movements, expenses, loans, settings });
+  const [garments, categories, sales, movements, expenses, loans, orders, expenseCategories, settings] =
+    await Promise.all([
+      db.garments.toArray(), db.categories.toArray(), db.sales.toArray(),
+      db.jarMovements.toArray(), db.expenses.toArray(), db.loans.toArray(),
+      db.orders.toArray(), db.expenseCategories.toArray(), getSettings(),
+    ]);
+  Object.assign(state, { garments, categories, sales, movements, expenses, loans, orders, expenseCategories, settings });
   state.categories.sort((a, b) => (a.sort ?? 99) - (b.sort ?? 99) || a.name.localeCompare(b.name));
   state.sales.sort((a, b) => b.date.localeCompare(a.date));
+  state.orders.sort((a, b) => b.date.localeCompare(a.date));
+  state.expenses.sort((a, b) => b.date.localeCompare(a.date));
+  state.movements.sort((a, b) => b.date.localeCompare(a.date));
+  state.expenseCategories.sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name));
 }
 
 const catName = (id) => state.categories.find((c) => c.id === id)?.name || 'sin categoría';
@@ -96,14 +104,6 @@ function openSheet(html, onMount) {
 }
 function closeSheet() { $('#sheet-root').innerHTML = ''; }
 
-function comingSoon(section) {
-  openSheet(`<div class="placeholder-view">${icon('box')}
-    <h2>${esc(section)}</h2>
-    <p>Esta sección viene en la <b>próxima fase</b>.<br>
-    En esta primera versión ya funcionan Inicio, Catálogo y Vender con datos reales.</p>
-    <button class="btn primary block" data-close>Entendido</button></div>`,
-  (sheet) => { sheet.querySelector('[data-close]').onclick = closeSheet; });
-}
 
 /* ---------------- Menú lateral ---------------- */
 function openDrawer() {
@@ -122,7 +122,7 @@ function openDrawer() {
       ${item('gastos', 'receipt', 'Gastos')}
       ${item('calculadora', 'calc', 'Calculadora')}
       ${item('exportar', 'share', 'Exportar')}
-      <div class="drawer-foot">Fase 1 · datos guardados en este celular.<br>La sincronización con Mel viene en la próxima fase.</div>
+      <div class="drawer-foot">Datos guardados en este celular.<br>La sincronización con Mel viene en la próxima fase.</div>
     </aside>`;
   requestAnimationFrame(() => {
     $('#drawer').classList.add('open');
@@ -142,7 +142,7 @@ function openDrawer() {
       setTimeout(() => {
         if (a === 'calculadora') openCalculator();
         else if (a === 'exportar') openExport();
-        else comingSoon({ frascos: 'Frascos', prestamos: 'Préstamos', gastos: 'Gastos' }[a]);
+        else { state.returnTo = 'inicio'; go(a); }
       }, 220);
     };
   });
@@ -208,6 +208,7 @@ function viewInicio() {
       <button class="icon-btn" data-action="theme" aria-label="Cambiar tema claro u oscuro">${icon(dark ? 'sun' : 'moon')}</button>
     </div>
     <button class="seller-chip" data-action="seller">Cargando como <b>${esc(state.seller)}</b> · cambiar</button>
+    ${alertsHtml()}
 
     <div class="ring-wrap"><div class="ring">
       <svg viewBox="0 0 200 200">
@@ -232,14 +233,14 @@ function viewInicio() {
       <div class="card"><div class="label">${icon('chart')}Ventas esta semana</div>
         <div class="value">${st.week.ops}</div>
         <div class="small muted">${st.week.articles} artículos · ${money(st.week.total)}</div></div>
-      <button class="card" data-action="soon" data-section="Gastos">
+      <button class="card" data-action="go-gastos">
         <div class="label">${icon('receipt')}Gastos del mes</div>
         <div class="value">${money(gastosMes)}</div>
-        <div class="small muted">próxima fase</div></button>
-      <button class="card" data-action="soon" data-section="Préstamos">
+        <div class="small muted">negocio y retiros · tocá para ver</div></button>
+      <button class="card" data-action="go-prestamos">
         <div class="label">${icon('hand')}Préstamos</div>
         <div class="value">${money(deudaPrestamos)}</div>
-        <div class="small muted">total adeudado · próxima fase</div></button>
+        <div class="small muted">total adeudado · tocá para ver</div></button>
     </div>
 
     <button class="card wide" data-action="go-catalogo">
@@ -248,14 +249,14 @@ function viewInicio() {
       <div class="small muted">${sinStock} sin stock · tocá para ver y cargar prendas</div>
     </button>
 
-    <button class="card wide" data-action="soon" data-section="Frascos">
+    <button class="card wide" data-action="go-frascos">
       <div class="label" style="margin-bottom:6px">${icon('wallet')}Frascos</div>
       ${jarLine('mercadopago', 'Mercado Pago')}
       ${jarLine('efectivo', 'Efectivo')}
       ${jarLine('gocuotas', 'Go Cuotas por cobrar')}
       ${jarLine('prestamos', 'Préstamos')}
-      ${(bal.mel || 0) !== 0 ? jarLine('mel', 'Mel') : ''}
-      ${(bal.axel || 0) !== 0 ? jarLine('axel', 'Axel') : ''}
+      ${(bal.mel || 0) !== 0 ? `<div class="jar-line"><span>Mel</span><b>${personDebtText('mel', bal.mel)}</b></div>` : ''}
+      ${(bal.axel || 0) !== 0 ? `<div class="jar-line"><span>Axel</span><b>${personDebtText('axel', bal.axel)}</b></div>` : ''}
     </button>
 
     <h2>Últimas ventas</h2>
@@ -938,6 +939,1457 @@ async function undoSale(saleId) {
   } catch (e) { showError(e, 'No se pudo deshacer la venta'); }
 }
 
+
+/* ---------------- Fase 2: helpers comunes ---------------- */
+const jarLabel = (id) => JARS.find((j) => j.id === id)?.label || id;
+const isPersonJar = (id) => id === 'mel' || id === 'axel';
+const personName = (id) => (id === 'mel' ? 'Mel' : 'Axel');
+const dateOnly = (iso) => String(iso || '').slice(0, 10);
+function addMonths(dateStr, months) {
+  const [y, m, d] = dateOnly(dateStr).split('-').map(Number);
+  const base = new Date(y, m - 1 + months, 1);
+  const last = new Date(base.getFullYear(), base.getMonth() + 1, 0).getDate();
+  return todayKey(new Date(base.getFullYear(), base.getMonth(), Math.min(d, last)));
+}
+function daysUntil(dateStr) {
+  const a = new Date(`${todayKey()}T12:00:00`);
+  const b = new Date(`${dateOnly(dateStr)}T12:00:00`);
+  return Math.round((b - a) / 86400000);
+}
+function subHeader(title, subtitle = '') {
+  return `<div class="row" style="align-items:flex-start">
+      <button class="icon-btn" data-action="back" aria-label="Volver">‹</button>
+      <div class="grow"><h1 style="margin-bottom:2px">${esc(title)}</h1>
+      ${subtitle ? `<p class="muted" style="margin:0">${subtitle}</p>` : ''}</div>
+    </div>`;
+}
+function jarOptions(selected = 'mercadopago', { includePerson = true, includeGoCuotas = false } = {}) {
+  return JARS.filter((j) => (includePerson || !isPersonJar(j.id)) && (includeGoCuotas || j.id !== 'gocuotas'))
+    .map((j) => `<option value="${j.id}"${j.id === selected ? ' selected' : ''}>${j.label}</option>`).join('');
+}
+function movementRecord(jar, amount, reason, refType, refId, date = new Date().toISOString(), demo = false) {
+  return { id: newId('m'), date, jar, amount, reason, refType, refId, demo };
+}
+/**
+ * Salida de plata para mercadería / gasto del negocio / cuota.
+ * Frasco común: resta. Frasco Mel/Axel (plata propia): suma deuda de
+ * FreeHell hacia esa persona (saldo positivo del frasco personal).
+ */
+function outflowMovements({ jar, amount, reason, refType, refId, date, demo = false }) {
+  if (!amount) return [];
+  if (isPersonJar(jar)) {
+    return [movementRecord(jar, amount, `${reason} · pagó ${personName(jar)} de su bolsillo`,
+      refType, refId, date, demo)];
+  }
+  return [movementRecord(jar, -amount, reason, refType, refId, date, demo)];
+}
+function expenseMovements(exp) {
+  const date = `${dateOnly(exp.date)}T12:00:00.000Z`;
+  const cat = state.expenseCategories.find((c) => c.id === exp.categoryId);
+  const catNameLower = (exp.categoryName || cat?.name || '').trim().toLowerCase();
+  const target = catNameLower === 'gastos mel' ? 'mel'
+    : catNameLower === 'gastos axel' ? 'axel' : null;
+  const reason = `Gasto ${exp.categoryName || cat?.name || ''}${exp.note ? ` · ${exp.note}` : ''}`;
+  const out = [];
+  if (isPersonJar(exp.jar)) {
+    if (exp.kind === 'negocio') {
+      out.push(movementRecord(exp.jar, exp.amount,
+        `${reason} · pagó ${personName(exp.jar)} de su bolsillo`, 'expense', exp.id, date, exp.demo));
+    } else if (target && target !== exp.jar) {
+      out.push(movementRecord(exp.jar, exp.amount,
+        `${reason} · pagó ${personName(exp.jar)}`, 'expense', exp.id, date, exp.demo));
+      out.push(movementRecord(target, -exp.amount,
+        `${reason} · debe a FreeHell`, 'expense', exp.id, date, exp.demo));
+    }
+    // Gasto personal pagado por la misma persona: no genera deuda.
+  } else {
+    out.push(movementRecord(exp.jar, -exp.amount, reason, 'expense', exp.id, date, exp.demo));
+    if (target) {
+      out.push(movementRecord(target, -exp.amount,
+        `${reason} · ${personName(target)} debe a FreeHell`, 'expense', exp.id, date, exp.demo));
+    }
+  }
+  return out;
+}
+
+/* Acreditación Go Cuotas a los 24 días -> Mercado Pago */
+async function processGoCuotas() {
+  const cutoff = Date.now() - 24 * 86400000;
+  const creditedRefs = new Set(state.movements
+    .filter((m) => m.refType === 'gocuotas-credit').map((m) => m.refId));
+  const due = state.movements.filter((m) =>
+    m.jar === 'gocuotas' && m.amount > 0 && m.refType === 'sale'
+    && new Date(m.date).getTime() <= cutoff && !creditedRefs.has(m.id));
+  if (!due.length) return [];
+  const now = new Date().toISOString();
+  const records = [];
+  for (const m of due) {
+    records.push(movementRecord('gocuotas', -m.amount,
+      'Go Cuotas acreditado a Mercado Pago (24 días)', 'gocuotas-credit', m.id, now, m.demo));
+    records.push(movementRecord('mercadopago', m.amount,
+      'Acreditación Go Cuotas (24 días)', 'gocuotas-credit', m.id, now, m.demo));
+  }
+  await db.jarMovements.bulkAdd(records);
+  await loadData();
+  return due;
+}
+
+/* Avisos dentro de la app: monotributo, cuotas, Go Cuotas acreditado */
+function monotributoPending() {
+  const now = new Date();
+  if (now.getDate() < 15) return false;
+  if (localStorage.getItem('freehell-mono-dismiss') === todayKey()) return false;
+  const cat = state.expenseCategories.find((c) => c.name.trim().toLowerCase() === 'monotributo');
+  const paid = state.expenses.some((e) =>
+    e.date.slice(0, 7) === monthKey()
+    && (e.categoryId === cat?.id || (e.categoryName || '').trim().toLowerCase() === 'monotributo'));
+  return !paid;
+}
+function loanDueDate(loan, idx) { return addMonths(loan.firstDue, idx); }
+function loanRemaining(loan) {
+  return Math.max(0, loan.installments - (loan.paidCount || 0)) * loan.installmentValue;
+}
+function nextLoanDue() {
+  let best = null;
+  for (const loan of state.loans) {
+    if ((loan.paidCount || 0) >= loan.installments) continue;
+    const due = loanDueDate(loan, loan.paidCount || 0);
+    if (!best || due < best.due) best = { loan, due, days: daysUntil(due) };
+  }
+  return best;
+}
+function alertsHtml() {
+  const alerts = [];
+  if (monotributoPending()) {
+    alerts.push(`<div class="alert-card"><div class="grow"><b>Monotributo</b>
+      <div class="small muted">Desde el 15 hay que pagarlo. Cuando lo paguen, marcalo acá con monto y frasco.</div></div>
+      <div class="alert-actions"><button class="btn primary small-btn" data-action="mono-pay">Marcar pagado</button>
+      <button class="btn small-btn" data-action="mono-later">Todavía no</button></div></div>`);
+  }
+  for (const loan of state.loans) {
+    if ((loan.paidCount || 0) >= loan.installments) continue;
+    const due = loanDueDate(loan, loan.paidCount || 0);
+    const days = daysUntil(due);
+    if (days <= 2) {
+      const when = days < 0 ? `venció hace ${-days} día${days === -1 ? '' : 's'}`
+        : days === 0 ? 'vence hoy' : days === 1 ? 'vence mañana' : 'vence en 2 días';
+      alerts.push(`<div class="alert-card"><div class="grow"><b>Cuota de préstamo</b>
+        <div class="small muted">${esc(loan.tag)} · cuota ${(loan.paidCount || 0) + 1} de ${loan.installments} · ${money(loan.installmentValue)} · ${when} (${fmtDate(due)})</div></div>
+        <div class="alert-actions"><button class="btn primary small-btn" data-action="loan-open" data-id="${loan.id}">Ver préstamo</button></div></div>`);
+    }
+  }
+  const dismissed = new Set(JSON.parse(localStorage.getItem('freehell-gc-dismissed') || '[]'));
+  const credits = state.movements.filter((m) =>
+    m.refType === 'gocuotas-credit' && m.jar === 'mercadopago' && m.amount > 0
+    && Date.now() - new Date(m.date).getTime() < 7 * 86400000 && !dismissed.has(m.id));
+  for (const m of credits) {
+    alerts.push(`<div class="alert-card"><div class="grow"><b>Go Cuotas acreditado</b>
+      <div class="small muted">Entraron ${money(m.amount)} a Mercado Pago.</div></div>
+      <div class="alert-actions"><button class="btn small-btn" data-action="gc-dismiss" data-id="${m.id}">Entendido</button></div></div>`);
+  }
+  return alerts.length ? `<div class="alerts">${alerts.join('')}</div>` : '';
+}
+
+/* ---------------- Mercadería ---------------- */
+function viewMercaderia() {
+  const month = monthKey();
+  const inversionMes = state.orders.filter((o) => o.date.slice(0, 7) === month)
+    .reduce((a, o) => a + o.total, 0);
+  const pendientes = state.orders.filter((o) => o.status === 'pendiente').length;
+  return `<main>
+    <h1>Mercadería</h1>
+    <div class="cards-2" style="margin-top:0">
+      <div class="card"><div class="label">${icon('box')}Inversión del mes</div>
+        <div class="value">${money(inversionMes)}</div>
+        <div class="small muted">pedidos cargados este mes</div></div>
+      <div class="card"><div class="label">${icon('receipt')}Pedidos pendientes</div>
+        <div class="value">${pendientes}</div>
+        <div class="small muted">todavía no llegaron</div></div>
+    </div>
+    <button class="btn primary block" data-action="order-new" style="margin-top:14px">${icon('plus')}Cargar pedido</button>
+    <h2>Pedidos</h2>
+    <div class="garment-list">
+      ${state.orders.length ? state.orders.map((o) => {
+        const qty = (o.receivedItems || o.items || [])
+          .reduce((a, i) => a + (i.sizes || []).reduce((x, s) => x + (Number(s.qty) || 0), 0), 0);
+        return `<button class="card wide order-card" data-action="order-open" data-id="${o.id}">
+          <span class="row"><span class="grow"><b>${esc(o.supplier)}</b>
+            <span class="small muted" style="display:block">${fmtDate(o.date)} · ${qty} prendas · pagado desde ${esc(jarLabel(o.jar))}${o.invoice ? ' · con factura' : ''}</span></span>
+            <span style="text-align:right"><b>${money(o.total)}</b>
+            <span class="tag ${o.status === 'recibido' ? 'ok' : 'poco'}" style="display:inline-flex;margin-top:4px">${o.status === 'recibido' ? 'Recibido' : 'Pendiente'}</span></span></span>
+        </button>`;
+      }).join('') : `<div class="empty">Todavía no hay pedidos cargados.<br>
+        Tocá <b>+ Cargar pedido</b> cuando hagan una compra a un proveedor.</div>`}
+    </div>
+  </main>`;
+}
+
+function openOrderForm() {
+  const suppliers = [...new Set(state.orders.map((o) => o.supplier).filter(Boolean))].sort();
+  const photos = new Map();
+  let itemSeq = 0;
+  const sizeRow = (s = { size: '', qty: 1 }) => `<div class="size-row">
+      <input class="input" data-o-size placeholder="Talle (90, M…)" value="${esc(s.size)}">
+      <input class="input" data-o-qty type="number" min="0" step="1" inputmode="numeric" placeholder="Cant." value="${s.qty}">
+      <button type="button" class="mini-btn danger" data-o-remove-size aria-label="Quitar talle">${icon('trash')}</button>
+    </div>`;
+  const itemBlock = () => {
+    const uid = ++itemSeq;
+    return `<div class="order-item" data-uid="${uid}">
+      <div class="spread"><b>Prenda del pedido</b>
+        <button type="button" class="mini-btn danger" data-o-remove-item aria-label="Quitar prenda">${icon('trash')}</button></div>
+      <div class="field" style="margin-top:10px"><label>¿Ya existe en el catálogo?</label>
+        <select class="input" data-o-mode>
+          <option value="existing">Sí, elegir su tarjeta</option>
+          <option value="new">No, es una prenda nueva</option>
+        </select></div>
+      <div data-o-existing>
+        <div class="field"><label>Tarjeta del catálogo</label>
+          <select class="input" data-o-garment>
+            ${sortGarments(state.garments).map((g) =>
+              `<option value="${g.id}">${esc(g.name)} · ${esc(g.color)} (${esc(catName(g.categoryId))})</option>`).join('')}
+          </select></div>
+      </div>
+      <div data-o-new hidden>
+        <div class="grid-2">
+          <div class="field"><label>Nombre / modelo</label><input class="input" data-o-name placeholder="Conjunto Aurora"></div>
+          <div class="field"><label>Color</label><input class="input" data-o-color placeholder="negro"></div>
+        </div>
+        <div class="grid-2">
+          <div class="field"><label>Categoría</label>
+            <select class="input" data-o-category><option value="">sin categoría</option>
+              ${state.categories.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>
+          <div class="field"><label>Precio de venta</label><input class="input" data-o-price inputmode="numeric" placeholder="12000"></div>
+        </div>
+        <div class="field"><label>Foto (opcional)</label>
+          <input class="input" type="file" accept="image/*" data-o-photo></div>
+      </div>
+      <div class="field"><label>Costo unitario (de factura)</label>
+        <input class="input" data-o-cost inputmode="numeric" placeholder="6000"></div>
+      <div class="field"><label>Talles y cantidades pedidas</label>
+        <div data-o-sizes>${sizeRow()}</div>
+        <button type="button" class="btn small-btn" data-o-add-size>${icon('plus')}Agregar talle</button>
+      </div>
+    </div>`;
+  };
+
+  openSheet(`<h2>Cargar pedido</h2>
+    <div class="error-box" data-error hidden></div>
+    <form id="order-form">
+      <div class="field"><label>Proveedor</label>
+        <input class="input" name="supplier" list="suppliers" placeholder="Madizon" required>
+        <datalist id="suppliers">${suppliers.map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
+        <p class="small muted">Elegí uno ya usado o escribí uno nuevo.</p></div>
+      <div class="field"><label>Fecha del pedido</label>
+        <input class="input" type="date" name="date" value="${todayKey()}" required></div>
+      <div id="order-items">${itemBlock()}</div>
+      <button type="button" class="btn block" id="order-add-item">${icon('plus')}Agregar otra prenda</button>
+      <div class="grid-2" style="margin-top:14px">
+        <div class="field"><label>Envío del proveedor</label>
+          <input class="input" name="shipping" inputmode="numeric" placeholder="0">
+          <p class="small muted">Suma solo al total, no se reparte en el costo de cada prenda.</p></div>
+        <div class="field"><label>Se pagó desde</label>
+          <select class="input" name="jar">${jarOptions('mercadopago')}</select></div>
+      </div>
+      <div class="field"><label>Factura</label>
+        <input class="input" type="file" name="invoice" accept="image/*,.pdf">
+        <p class="small muted">Queda guardada en el pedido y se puede descargar.</p></div>
+      <div class="total-line big"><span>Total del pedido</span><b id="order-total">$0</b></div>
+      <p class="small muted">El pedido queda <b>pendiente</b>: el stock entra recién cuando lo reciban
+      y definan los talles y colores que llegaron. Al proveedor se le paga todo ahora.</p>
+      <button class="btn primary block" type="submit">Guardar pedido pendiente</button>
+      <button class="btn block" type="button" data-close style="margin-top:10px">Cancelar</button>
+    </form>`, (sheet) => {
+    const err = (msg) => {
+      const b = sheet.querySelector('[data-error]');
+      b.hidden = false; b.textContent = msg; b.scrollIntoView({ behavior: 'smooth' });
+    };
+    sheet.querySelector('[data-close]').onclick = closeSheet;
+
+    const readItems = () => $$('.order-item', sheet).map((block) => {
+      const mode = block.querySelector('[data-o-mode]').value;
+      const sizes = $$('.size-row', block).map((row) => ({
+        size: row.querySelector('[data-o-size]').value.trim(),
+        qty: Math.max(0, parseInt(row.querySelector('[data-o-qty]').value, 10) || 0),
+      })).filter((s) => s.size);
+      const base = { mode, cost: parseMoney(block.querySelector('[data-o-cost]').value), sizes,
+        uid: block.dataset.uid };
+      if (mode === 'existing') {
+        const g = state.garments.find((x) => x.id === block.querySelector('[data-o-garment]').value);
+        return { ...base, garment: g };
+      }
+      return { ...base,
+        name: block.querySelector('[data-o-name]').value.trim(),
+        color: block.querySelector('[data-o-color]').value.trim(),
+        categoryId: block.querySelector('[data-o-category]').value || null,
+        price: parseMoney(block.querySelector('[data-o-price]').value) };
+    });
+    const updateTotal = () => {
+      const itemsTotal = readItems().reduce((a, i) =>
+        a + i.cost * i.sizes.reduce((x, s) => x + s.qty, 0), 0);
+      const shipping = parseMoney(sheet.querySelector('[name=shipping]').value);
+      sheet.querySelector('#order-total').textContent = money(itemsTotal + shipping);
+    };
+    const bindBlock = (block) => {
+      const modeSel = block.querySelector('[data-o-mode]');
+      const syncMode = () => {
+        block.querySelector('[data-o-existing]').hidden = modeSel.value !== 'existing';
+        block.querySelector('[data-o-new]').hidden = modeSel.value !== 'new';
+        if (modeSel.value === 'existing' && !state.garments.length) modeSel.value = 'new';
+        block.querySelector('[data-o-existing]').hidden = modeSel.value !== 'existing';
+        block.querySelector('[data-o-new]').hidden = modeSel.value !== 'new';
+      };
+      modeSel.onchange = syncMode; syncMode();
+      block.querySelector('[data-o-remove-item]').onclick = () => {
+        if ($$('.order-item', sheet).length > 1) { block.remove(); updateTotal(); }
+      };
+      block.querySelector('[data-o-add-size]').onclick = () => {
+        block.querySelector('[data-o-sizes]').insertAdjacentHTML('beforeend', sizeRow());
+        bindSizes(block);
+      };
+      const photoInput = block.querySelector('[data-o-photo]');
+      photoInput.onchange = async () => {
+        const file = photoInput.files?.[0];
+        if (!file) return;
+        try { photos.set(block.dataset.uid, await compressPhoto(file)); }
+        catch (e) { err(e.message); }
+      };
+      bindSizes(block);
+    };
+    const bindSizes = (block) => $$('[data-o-remove-size]', block).forEach((b) => {
+      b.onclick = () => {
+        if ($$('.size-row', block).length > 1) { b.closest('.size-row').remove(); updateTotal(); }
+      };
+    });
+    $$('.order-item', sheet).forEach(bindBlock);
+    sheet.querySelector('#order-add-item').onclick = () => {
+      sheet.querySelector('#order-items').insertAdjacentHTML('beforeend', itemBlock());
+      bindBlock(sheet.querySelector('.order-item:last-child'));
+      updateTotal();
+    };
+    sheet.addEventListener('input', updateTotal);
+    sheet.addEventListener('change', updateTotal);
+    updateTotal();
+
+    sheet.querySelector('#order-form').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const fd = new FormData(ev.target);
+      const supplier = String(fd.get('supplier')).trim();
+      const date = String(fd.get('date'));
+      const shipping = parseMoney(fd.get('shipping'));
+      const jar = String(fd.get('jar'));
+      const invoiceFile = ev.target.querySelector('[name=invoice]').files?.[0];
+      const items = readItems();
+      if (!supplier) return err('Falta el proveedor.');
+      if (!date) return err('Falta la fecha del pedido.');
+      if (!invoiceFile) return err('Subí la factura del pedido: siempre queda guardada.');
+      for (const i of items) {
+        if (i.mode === 'existing' && !i.garment) return err('Elegí la tarjeta de una prenda existente, o marcala como nueva.');
+        if (i.mode === 'new' && (!i.name || !i.color)) return err('A una prenda nueva le falta nombre o color.');
+        if (i.mode === 'new' && i.price <= 0) return err(`Cargá el precio de venta de ${i.name || 'la prenda nueva'}.`);
+        if (i.cost < 0) return err('El costo no puede ser negativo.');
+        if (!i.sizes.length || i.sizes.every((s) => s.qty === 0))
+          return err('Cada prenda necesita al menos un talle con cantidad.');
+        const dup = i.sizes.map((s) => s.size).filter((s, x, a) => a.indexOf(s) !== x);
+        if (dup.length) return err(`El talle ${dup[0]} está repetido en una prenda.`);
+      }
+      const itemsTotal = items.reduce((a, i) => a + i.cost * i.sizes.reduce((x, s) => x + s.qty, 0), 0);
+      const total = itemsTotal + shipping;
+      if (total <= 0) return err('El total del pedido tiene que ser mayor a $0.');
+      const orderId = newId('o');
+      const orderDate = `${date}T12:00:00.000Z`;
+      try {
+        await db.transaction('rw', db.garments, db.orders, db.jarMovements, async () => {
+          const orderItems = [];
+          for (const i of items) {
+            if (i.mode === 'existing') {
+              orderItems.push({
+                garmentId: i.garment.id, name: i.garment.name, color: i.garment.color,
+                categoryId: i.garment.categoryId, price: i.garment.price,
+                cost: i.cost, sizes: i.sizes, createdNew: false,
+              });
+            } else {
+              const garment = {
+                id: newId('g'), name: i.name, color: i.color, categoryId: i.categoryId,
+                price: i.price, cost: i.cost,
+                sizes: i.sizes.map((s) => ({ size: s.size, qty: 0 })),
+                photo: photos.get(i.uid) || null, demo: false,
+                createdAt: orderDate, updatedAt: orderDate,
+              };
+              await db.garments.add(garment);
+              orderItems.push({
+                garmentId: garment.id, name: i.name, color: i.color,
+                categoryId: i.categoryId, price: i.price, cost: i.cost,
+                sizes: i.sizes, createdNew: true,
+              });
+            }
+          }
+          await db.orders.add({
+            id: orderId, date: orderDate, supplier, items: orderItems,
+            shipping, total, jar, status: 'pendiente', paid: true,
+            invoice: invoiceFile, invoiceName: invoiceFile.name,
+            invoiceType: invoiceFile.type, demo: false,
+          });
+          for (const m of outflowMovements({
+            jar, amount: total, reason: `Pedido a ${supplier}`,
+            refType: 'order', refId: orderId, date: orderDate,
+          })) await db.jarMovements.add(m);
+        });
+        closeSheet(); await refresh();
+        toast(`Pedido a ${supplier} guardado como pendiente por ${money(total)}.`);
+      } catch (e) { err(`No se pudo guardar el pedido: ${e.message}`); }
+    };
+  });
+}
+
+function openOrderDetail(id) {
+  const o = state.orders.find((x) => x.id === id);
+  if (!o) return;
+  const items = o.receivedItems || o.items || [];
+  openSheet(`<h2>${esc(o.supplier)}</h2>
+    <p class="muted" style="margin-top:-8px">${fmtDate(o.date)} ·
+      <span class="tag ${o.status === 'recibido' ? 'ok' : 'poco'}">${o.status === 'recibido' ? 'Recibido' : 'Pendiente'}</span>
+      ${o.receivedDate ? ` · llegó el ${fmtDate(o.receivedDate)}` : ''}</p>
+    ${items.map((i) => `<div class="kv"><span><b>${esc(i.name)} · ${esc(i.color)}</b><br>
+      <span class="small muted">${esc((i.sizes || []).map((s) => s.qty > 1 ? `${s.size} ×${s.qty}` : s.size).join(' · '))}
+      · costo ${money(i.cost)}</span></span>
+      <b>${money(i.cost * (i.sizes || []).reduce((a, s) => a + s.qty, 0))}</b></div>`).join('')}
+    <div class="kv"><span>Envío del proveedor</span><b>${money(o.shipping || 0)}</b></div>
+    <div class="kv"><span>Total pagado desde ${esc(jarLabel(o.jar))}</span><b>${money(o.total)}</b></div>
+    ${o.invoice ? `<button class="btn block" id="order-invoice" style="margin-top:14px">${icon('receipt')}Descargar factura</button>` : ''}
+    ${o.status === 'pendiente'
+      ? `<button class="btn primary block" id="order-receive" style="margin-top:10px">${icon('check')}Recibir pedido</button>
+         <button class="btn danger block" id="order-delete" style="margin-top:10px">Borrar pedido (error de carga)</button>`
+      : ''}
+    <button class="btn block" data-close style="margin-top:10px">Cerrar</button>`, (sheet) => {
+    sheet.querySelector('[data-close]').onclick = closeSheet;
+    sheet.querySelector('#order-invoice')?.addEventListener('click', () => {
+      download(o.invoiceName || `factura-${o.supplier}.pdf`, o.invoice);
+    });
+    sheet.querySelector('#order-receive')?.addEventListener('click', () => openReceiveOrder(o.id));
+    sheet.querySelector('#order-delete')?.addEventListener('click', () => deletePendingOrder(o.id));
+  });
+}
+
+async function deletePendingOrder(id) {
+  const o = state.orders.find((x) => x.id === id);
+  if (!o) return;
+  openSheet(`<h2>¿Borrar este pedido pendiente?</h2>
+    <p class="muted">Se devuelve ${money(o.total)} al frasco ${esc(jarLabel(o.jar))}
+    y se borra el pedido. Las prendas nuevas creadas para este pedido, si siguen sin stock, también se borran.</p>
+    <button class="btn primary block" id="odel-yes">Sí, borrar pedido</button>
+    <button class="btn block" id="odel-no" style="margin-top:10px">Cancelar</button>`, (sheet) => {
+    sheet.querySelector('#odel-no').onclick = () => openOrderDetail(id);
+    sheet.querySelector('#odel-yes').onclick = async () => {
+      try {
+        await db.transaction('rw', db.orders, db.jarMovements, db.garments, async () => {
+          await db.jarMovements.where('refId').equals(id).delete();
+          for (const i of o.items || []) {
+            if (!i.createdNew) continue;
+            const g = await db.garments.get(i.garmentId);
+            if (g && totalQty(g) === 0) await db.garments.delete(g.id);
+          }
+          await db.orders.delete(id);
+        });
+        closeSheet(); await refresh();
+        toast('Pedido pendiente borrado y plata devuelta al frasco.');
+      } catch (e) { showError(e, 'No se pudo borrar el pedido'); }
+    };
+  });
+}
+
+function openReceiveOrder(id) {
+  const o = state.orders.find((x) => x.id === id);
+  if (!o) return;
+  const sizeRow = (s) => `<div class="size-row">
+      <input class="input" data-r-size placeholder="Talle" value="${esc(s.size)}">
+      <input class="input" data-r-qty type="number" min="0" step="1" inputmode="numeric" value="${s.qty}">
+      <button type="button" class="mini-btn danger" data-r-remove-size aria-label="Quitar talle">${icon('trash')}</button>
+    </div>`;
+  openSheet(`<h2>Recibir pedido de ${esc(o.supplier)}</h2>
+    <p class="muted small">Ajustá los talles, cantidades y colores que <b>realmente llegaron</b>.
+    Recién al confirmar entra el stock. Si una prenda vino con costo nuevo, ese costo
+    queda para todas sus unidades.</p>
+    <div class="error-box" data-error hidden></div>
+    <form id="receive-form">
+      ${(o.items || []).map((i, idx) => `<div class="order-item" data-idx="${idx}">
+        <div class="grid-2">
+          <div class="field"><label>Nombre</label><input class="input" data-r-name value="${esc(i.name)}"></div>
+          <div class="field"><label>Color que llegó</label><input class="input" data-r-color value="${esc(i.color)}"></div>
+        </div>
+        <div class="grid-2">
+          <div class="field"><label>Precio de venta</label><input class="input" data-r-price inputmode="numeric" value="${i.price}"></div>
+          <div class="field"><label>Costo unitario</label><input class="input" data-r-cost inputmode="numeric" value="${i.cost}"></div>
+        </div>
+        <div class="field"><label>Talles que llegaron</label>
+          <div data-r-sizes>${(i.sizes || []).map(sizeRow).join('')}</div>
+          <button type="button" class="btn small-btn" data-r-add-size>${icon('plus')}Agregar talle</button>
+        </div>
+      </div>`).join('')}
+      <button class="btn primary block" type="submit">${icon('check')}Confirmar recepción y cargar stock</button>
+      <button class="btn block" type="button" id="receive-back" style="margin-top:10px">Volver</button>
+    </form>`, (sheet) => {
+    const err = (msg) => {
+      const b = sheet.querySelector('[data-error]');
+      b.hidden = false; b.textContent = msg; b.scrollIntoView({ behavior: 'smooth' });
+    };
+    sheet.querySelector('#receive-back').onclick = () => openOrderDetail(id);
+    const bindSizes = (block) => $$('[data-r-remove-size]', block).forEach((b) => {
+      b.onclick = () => { if ($$('.size-row', block).length > 1) b.closest('.size-row').remove(); };
+    });
+    $$('.order-item', sheet).forEach((block) => {
+      bindSizes(block);
+      block.querySelector('[data-r-add-size]').onclick = () => {
+        block.querySelector('[data-r-sizes]').insertAdjacentHTML('beforeend', sizeRow({ size: '', qty: 1 }));
+        bindSizes(block);
+      };
+    });
+    sheet.querySelector('#receive-form').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const received = $$('.order-item', sheet).map((block) => {
+        const orig = o.items[Number(block.dataset.idx)];
+        return {
+          ...orig,
+          name: block.querySelector('[data-r-name]').value.trim(),
+          color: block.querySelector('[data-r-color]').value.trim(),
+          price: parseMoney(block.querySelector('[data-r-price]').value),
+          cost: parseMoney(block.querySelector('[data-r-cost]').value),
+          sizes: $$('.size-row', block).map((row) => ({
+            size: row.querySelector('[data-r-size]').value.trim(),
+            qty: Math.max(0, parseInt(row.querySelector('[data-r-qty]').value, 10) || 0),
+          })).filter((s) => s.size),
+        };
+      });
+      for (const i of received) {
+        if (!i.name || !i.color) return err('Cada prenda necesita nombre y color.');
+        if (i.price <= 0) return err(`Cargá el precio de venta de ${i.name}.`);
+        if (!i.sizes.length) return err(`Cargá los talles que llegaron de ${i.name}.`);
+      }
+      try {
+        await db.transaction('rw', db.garments, db.orders, async () => {
+          const finalItems = [];
+          for (const i of received) {
+            const all = await db.garments.toArray();
+            let g = all.find((x) =>
+              x.name.trim().toLowerCase() === i.name.toLowerCase()
+              && x.color.trim().toLowerCase() === i.color.toLowerCase());
+            if (!g) {
+              const orig = await db.garments.get(i.garmentId);
+              if (orig && i.createdNew && totalQty(orig) === 0) g = orig;
+            }
+            if (!g) {
+              g = {
+                id: newId('g'), name: i.name, color: i.color, categoryId: i.categoryId || null,
+                price: i.price, cost: i.cost, sizes: [], photo: null, demo: !!o.demo,
+                createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+              };
+            }
+            g.name = i.name; g.color = i.color;
+            g.price = i.price;
+            g.cost = i.cost; // último costo para todas las unidades
+            g.sizes = g.sizes || [];
+            for (const s of i.sizes) {
+              if (!s.qty) continue;
+              const row = g.sizes.find((x) => x.size === s.size);
+              if (row) row.qty += s.qty;
+              else g.sizes.push({ size: s.size, qty: s.qty });
+            }
+            g.updatedAt = new Date().toISOString();
+            await db.garments.put(g);
+            finalItems.push({ ...i, garmentId: g.id });
+          }
+          await db.orders.update(id, {
+            status: 'recibido', receivedDate: new Date().toISOString(),
+            receivedItems: finalItems,
+          });
+        });
+        closeSheet(); await refresh();
+        toast('Pedido recibido: el stock ya entró al catálogo.');
+      } catch (e) { err(`No se pudo recibir el pedido: ${e.message}`); }
+    };
+  });
+}
+
+/* ---------------- Gastos ---------------- */
+function viewGastos() {
+  const f = state.gastos;
+  const monthExpenses = state.expenses.filter((e) => e.date.slice(0, 7) === monthKey());
+  const negocio = monthExpenses.filter((e) => e.kind === 'negocio').reduce((a, e) => a + e.amount, 0);
+  const personales = monthExpenses.filter((e) => e.kind === 'personal').reduce((a, e) => a + e.amount, 0);
+  const list = state.expenses.filter((e) =>
+    (f.kind === 'todos' || e.kind === f.kind)
+    && (f.categoryId === 'todas' || e.categoryId === f.categoryId));
+  const kindChip = (id, label) =>
+    `<button class="chip${f.kind === id ? ' active' : ''}" data-action="gastos-kind" data-kind="${id}">${label}</button>`;
+  return `<main>
+    ${subHeader('Gastos', 'Negocio resta del resultado; personales son retiros.')}
+    ${alertsHtml()}
+    <div class="cards-2">
+      <div class="card"><div class="label">${icon('receipt')}Negocio este mes</div>
+        <div class="value">${money(negocio)}</div></div>
+      <div class="card"><div class="label">${icon('wallet')}Personales / retiros</div>
+        <div class="value">${money(personales)}</div></div>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button class="btn primary grow" data-action="expense-new">${icon('plus')}Nuevo gasto</button>
+      <button class="btn" data-action="expense-categories">Categorías</button>
+    </div>
+    <div class="chips">${kindChip('todos', 'Todos')}${kindChip('negocio', 'Negocio')}${kindChip('personal', 'Personales')}</div>
+    <select class="select" data-action-change="gastos-cat" aria-label="Filtrar por categoría">
+      <option value="todas">Todas las categorías</option>
+      ${state.expenseCategories.map((c) =>
+        `<option value="${c.id}"${f.categoryId === c.id ? ' selected' : ''}>${esc(c.name)} (${c.kind})</option>`).join('')}
+    </select>
+    <div class="card" style="margin-top:14px">
+      ${list.length ? list.map((e) => `<div class="sale-line">
+          <div class="grow"><b>${esc(e.categoryName || 'Gasto')}</b> · ${money(e.amount)}
+            <div class="small muted">${fmtDate(e.date)} · ${e.kind === 'negocio' ? 'negocio' : 'personal / retiro'} · salió de ${esc(jarLabel(e.jar))}${e.note ? ` · ${esc(e.note)}` : ''}</div></div>
+          <button class="mini-btn" data-action="expense-edit" data-id="${e.id}" aria-label="Editar gasto">${icon('edit')}</button>
+          <button class="mini-btn danger" data-action="expense-delete" data-id="${e.id}" aria-label="Borrar gasto">${icon('trash')}</button>
+        </div>`).join('')
+        : '<div class="empty">No hay gastos con esos filtros.</div>'}
+    </div>
+  </main>`;
+}
+
+function openExpenseForm(expense = null, preset = {}) {
+  const presetCat = preset.categoryName
+    ? state.expenseCategories.find((c) => c.name.trim().toLowerCase() === preset.categoryName)
+    : null;
+  const e = expense || {
+    amount: '', categoryId: presetCat?.id || state.expenseCategories[0]?.id || '',
+    date: todayKey(), jar: 'mercadopago', note: '',
+  };
+  openSheet(`<h2>${expense ? 'Editar gasto' : 'Nuevo gasto'}</h2>
+    <div class="error-box" data-error hidden></div>
+    <form id="expense-form">
+      <div class="field"><label>Monto</label>
+        <input class="input" name="amount" inputmode="numeric" placeholder="10000" value="${e.amount || ''}" required></div>
+      <div class="field"><label>Categoría</label>
+        <select class="input" name="categoryId" id="expense-category">
+          ${state.expenseCategories.map((c) =>
+            `<option value="${c.id}"${e.categoryId === c.id ? ' selected' : ''}>${esc(c.name)} · ${c.kind}</option>`).join('')}
+        </select>
+        <p class="small muted" id="expense-kind-note"></p></div>
+      <div class="grid-2">
+        <div class="field"><label>Fecha</label>
+          <input class="input" type="date" name="date" value="${dateOnly(e.date)}" required></div>
+        <div class="field"><label>Salió del frasco</label>
+          <select class="input" name="jar">${jarOptions(e.jar)}</select></div>
+      </div>
+      <div class="field"><label>Nota (opcional)</label>
+        <input class="input" name="note" placeholder="Detalle" value="${esc(e.note || '')}"></div>
+      <button class="btn primary block" type="submit">${expense ? 'Guardar cambios' : 'Guardar gasto'}</button>
+      <button class="btn block" type="button" data-close style="margin-top:10px">Cancelar</button>
+    </form>`, (sheet) => {
+    const err = (msg) => {
+      const b = sheet.querySelector('[data-error]');
+      b.hidden = false; b.textContent = msg; b.scrollIntoView({ behavior: 'smooth' });
+    };
+    sheet.querySelector('[data-close]').onclick = closeSheet;
+    const catSel = sheet.querySelector('#expense-category');
+    const syncNote = () => {
+      const c = state.expenseCategories.find((x) => x.id === catSel.value);
+      sheet.querySelector('#expense-kind-note').textContent = !c ? ''
+        : c.kind === 'negocio' ? 'Gasto del negocio: resta del resultado.'
+        : 'Gasto personal: cuenta como retiro, no resta del resultado del negocio.';
+    };
+    catSel.onchange = syncNote; syncNote();
+    sheet.querySelector('#expense-form').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const fd = new FormData(ev.target);
+      const cat = state.expenseCategories.find((c) => c.id === fd.get('categoryId'));
+      const record = {
+        id: expense?.id || newId('e'),
+        amount: parseMoney(fd.get('amount')),
+        categoryId: cat?.id || null, categoryName: cat?.name || 'Gasto',
+        kind: cat?.kind || 'negocio',
+        date: `${String(fd.get('date'))}T12:00:00.000Z`,
+        jar: String(fd.get('jar')), note: String(fd.get('note') || '').trim(),
+        demo: expense?.demo || false,
+      };
+      if (record.amount <= 0) return err('Cargá un monto mayor a $0.');
+      if (!cat) return err('Elegí una categoría.');
+      if (!fd.get('date')) return err('Falta la fecha.');
+      try {
+        await db.transaction('rw', db.expenses, db.jarMovements, async () => {
+          await db.jarMovements.where('refId').equals(record.id).delete();
+          await db.expenses.put(record);
+          for (const m of expenseMovements(record)) await db.jarMovements.add(m);
+        });
+        closeSheet(); await refresh();
+        toast(expense ? 'Gasto actualizado y frasco corregido.' : 'Gasto guardado.');
+      } catch (ex) { err(`No se pudo guardar el gasto: ${ex.message}`); }
+    };
+  });
+}
+
+async function deleteExpense(id) {
+  const e = state.expenses.find((x) => x.id === id);
+  if (!e) return;
+  openSheet(`<h2>¿Borrar este gasto?</h2>
+    <p class="muted">${esc(e.categoryName)} · ${money(e.amount)} · ${fmtDate(e.date)}.
+    El frasco se corrige solo.</p>
+    <button class="btn primary block" id="exp-del-yes">Sí, borrar</button>
+    <button class="btn block" data-close style="margin-top:10px">Cancelar</button>`, (sheet) => {
+    sheet.querySelector('[data-close]').onclick = closeSheet;
+    sheet.querySelector('#exp-del-yes').onclick = async () => {
+      try {
+        await db.transaction('rw', db.expenses, db.jarMovements, async () => {
+          await db.jarMovements.where('refId').equals(id).delete();
+          await db.expenses.delete(id);
+        });
+        closeSheet(); await refresh();
+        toast('Gasto borrado y frasco corregido.');
+      } catch (ex) { showError(ex, 'No se pudo borrar el gasto'); }
+    };
+  });
+}
+
+function openExpenseCategories() {
+  openSheet(`<h2>Categorías de gastos</h2>
+    <p class="muted small">La categoría decide si el gasto es del negocio o personal/retiro.</p>
+    <div>${state.expenseCategories.map((c) => `<div class="list-row">
+        <span class="grow">${esc(c.name)} <span class="small muted">· ${c.kind}</span></span>
+        <button class="mini-btn" data-ecat-edit="${c.id}" aria-label="Editar categoría">${icon('edit')}</button>
+        <button class="mini-btn danger" data-ecat-del="${c.id}" aria-label="Borrar categoría">${icon('trash')}</button>
+      </div>`).join('')}</div>
+    <form id="ecat-add" style="margin-top:16px">
+      <div class="field"><label>Nueva categoría</label>
+        <input class="input" name="name" placeholder="Ej: flete" required></div>
+      <div class="field"><label>Tipo</label>
+        <select class="input" name="kind">
+          <option value="negocio">Negocio</option><option value="personal">Personal / retiro</option>
+        </select></div>
+      <button class="btn primary block" type="submit">Crear categoría</button>
+    </form>
+    <button class="btn block" data-close style="margin-top:14px">Cerrar</button>`, (sheet) => {
+    sheet.querySelector('[data-close]').onclick = closeSheet;
+    $$('[data-ecat-edit]', sheet).forEach((b) => {
+      b.onclick = () => {
+        const c = state.expenseCategories.find((x) => x.id === b.dataset.ecatEdit);
+        openSheet(`<h2>Editar categoría</h2>
+          <form id="ecat-edit-form">
+            <div class="field"><label>Nombre</label><input class="input" name="name" value="${esc(c.name)}" required></div>
+            <div class="field"><label>Tipo</label><select class="input" name="kind">
+              <option value="negocio"${c.kind === 'negocio' ? ' selected' : ''}>Negocio</option>
+              <option value="personal"${c.kind === 'personal' ? ' selected' : ''}>Personal / retiro</option></select></div>
+            <button class="btn primary block" type="submit">Guardar</button>
+            <button class="btn block" type="button" id="ecat-back" style="margin-top:10px">Volver</button>
+          </form>`, (s2) => {
+          s2.querySelector('#ecat-back').onclick = openExpenseCategories;
+          s2.querySelector('#ecat-edit-form').onsubmit = async (ev) => {
+            ev.preventDefault();
+            const fd = new FormData(ev.target);
+            try {
+              await db.expenseCategories.update(c.id, {
+                name: String(fd.get('name')).trim(), kind: String(fd.get('kind')),
+              });
+              await loadData(); openExpenseCategories(); render();
+            } catch (ex) { showError(ex, 'No se pudo editar la categoría'); }
+          };
+        });
+      };
+    });
+    $$('[data-ecat-del]', sheet).forEach((b) => {
+      b.onclick = async () => {
+        const c = state.expenseCategories.find((x) => x.id === b.dataset.ecatDel);
+        openSheet(`<h2>¿Borrar “${esc(c.name)}”?</h2>
+          <p class="muted">Los gastos ya cargados con esta categoría quedan como están.</p>
+          <button class="btn primary block" id="ecat-del-yes">Sí, borrar</button>
+          <button class="btn block" id="ecat-back" style="margin-top:10px">Cancelar</button>`, (s2) => {
+          s2.querySelector('#ecat-back').onclick = openExpenseCategories;
+          s2.querySelector('#ecat-del-yes').onclick = async () => {
+            try {
+              await db.expenseCategories.delete(c.id);
+              await loadData(); openExpenseCategories(); render();
+            } catch (ex) { showError(ex, 'No se pudo borrar la categoría'); }
+          };
+        });
+      };
+    });
+    sheet.querySelector('#ecat-add').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const fd = new FormData(ev.target);
+      const name = String(fd.get('name')).trim();
+      if (!name) return;
+      try {
+        await db.expenseCategories.add({ id: newId('ecat'), name, kind: String(fd.get('kind')) });
+        await loadData(); openExpenseCategories(); render();
+      } catch (ex) { showError(ex, 'No se pudo crear la categoría'); }
+    };
+  });
+}
+
+/* ---------------- Préstamos ---------------- */
+function viewPrestamos() {
+  const total = state.loans.reduce((a, l) => a + loanRemaining(l), 0);
+  const next = nextLoanDue();
+  return `<main>
+    ${subHeader('Préstamos', 'La plata pedida entra al frasco Préstamos.')}
+    ${alertsHtml()}
+    <div class="cards-2">
+      <div class="card"><div class="label">${icon('hand')}Total adeudado</div>
+        <div class="value">${money(total)}</div></div>
+      <div class="card"><div class="label">${icon('receipt')}Próxima cuota</div>
+        <div class="value">${next ? money(next.loan.installmentValue) : '$0'}</div>
+        <div class="small muted">${next ? `${esc(next.loan.tag)} · ${fmtDate(next.due)}` : 'sin préstamos activos'}</div></div>
+    </div>
+    <button class="btn primary block" data-action="loan-new" style="margin-top:14px">${icon('plus')}Nuevo préstamo</button>
+    <div class="garment-list">
+      ${state.loans.length ? state.loans.map((l) => {
+        const paid = l.paidCount || 0;
+        const done = paid >= l.installments;
+        const pct = l.installments ? Math.round((paid / l.installments) * 100) : 0;
+        return `<button class="card wide" data-action="loan-open" data-id="${l.id}">
+          <span class="row"><span class="grow"><b>${esc(l.tag)}</b>
+            <span class="small muted" style="display:block">pidieron ${money(l.borrowed)} · ${paid} de ${l.installments} cuotas · cuota ${money(l.installmentValue)}</span></span>
+            <span style="text-align:right"><b>${money(loanRemaining(l))}</b>
+            <span class="small muted" style="display:block">${done ? 'terminado' : `vence ${fmtDate(loanDueDate(l, paid))}`}</span></span></span>
+          <span class="progress"><span style="width:${pct}%"></span></span>
+        </button>`;
+      }).join('') : `<div class="empty">Todavía no hay préstamos cargados.<br>
+        Si ya tienen uno activo, cargalo con las cuotas que ya pagaron.</div>`}
+    </div>
+  </main>`;
+}
+
+function openLoanForm() {
+  openSheet(`<h2>Nuevo préstamo</h2>
+    <div class="error-box" data-error hidden></div>
+    <form id="loan-form">
+      <div class="field"><label>¿Para qué fue? (etiqueta)</label>
+        <input class="input" name="tag" placeholder="Mercadería" required></div>
+      <div class="grid-2">
+        <div class="field"><label>Monto pedido</label>
+          <input class="input" name="borrowed" inputmode="numeric" placeholder="150000" required></div>
+        <div class="field"><label>Valor de cada cuota</label>
+          <input class="input" name="installmentValue" inputmode="numeric" placeholder="15000" required></div>
+      </div>
+      <div class="grid-2">
+        <div class="field"><label>Cantidad de cuotas</label>
+          <input class="input" name="installments" type="number" min="1" step="1" inputmode="numeric" placeholder="12" required></div>
+        <div class="field"><label>Cuotas ya pagadas</label>
+          <input class="input" name="paidCount" type="number" min="0" step="1" inputmode="numeric" value="0"></div>
+      </div>
+      <div class="field"><label>Vencimiento de la primera cuota</label>
+        <input class="input" type="date" name="firstDue" value="${todayKey()}" required>
+        <p class="small muted">Las demás vencen el mismo día de cada mes. La plata pedida entra al frasco Préstamos.</p></div>
+      <div id="loan-summary" class="small muted"></div>
+      <button class="btn primary block" type="submit" style="margin-top:12px">Guardar préstamo</button>
+      <button class="btn block" type="button" data-close style="margin-top:10px">Cancelar</button>
+    </form>`, (sheet) => {
+    const err = (msg) => {
+      const b = sheet.querySelector('[data-error]');
+      b.hidden = false; b.textContent = msg; b.scrollIntoView({ behavior: 'smooth' });
+    };
+    sheet.querySelector('[data-close]').onclick = closeSheet;
+    const form = sheet.querySelector('#loan-form');
+    const sync = () => {
+      const fd = new FormData(form);
+      const borrowed = parseMoney(fd.get('borrowed'));
+      const value = parseMoney(fd.get('installmentValue'));
+      const count = parseInt(fd.get('installments'), 10) || 0;
+      const paid = parseInt(fd.get('paidCount'), 10) || 0;
+      sheet.querySelector('#loan-summary').textContent = borrowed && value && count
+        ? `Devuelven ${money(value * count)} en total · interés ${money(Math.max(0, value * count - borrowed))} · quedan ${money(Math.max(0, count - paid) * value)}.`
+        : '';
+    };
+    form.addEventListener('input', sync);
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const fd = new FormData(form);
+      const loan = {
+        id: newId('l'), tag: String(fd.get('tag')).trim(),
+        borrowed: parseMoney(fd.get('borrowed')),
+        installmentValue: parseMoney(fd.get('installmentValue')),
+        installments: parseInt(fd.get('installments'), 10) || 0,
+        paidCount: parseInt(fd.get('paidCount'), 10) || 0,
+        firstDue: String(fd.get('firstDue')),
+        date: new Date().toISOString(), paidInstallments: [], demo: false,
+      };
+      if (!loan.tag) return err('Falta la etiqueta del préstamo.');
+      if (loan.borrowed <= 0 || loan.installmentValue <= 0 || loan.installments <= 0)
+        return err('Revisá monto pedido, valor de cuota y cantidad de cuotas.');
+      if (loan.paidCount < 0 || loan.paidCount > loan.installments)
+        return err('Las cuotas ya pagadas no pueden superar el total de cuotas.');
+      if (!loan.firstDue) return err('Falta el vencimiento de la primera cuota.');
+      for (let i = 0; i < loan.paidCount; i++) {
+        loan.paidInstallments.push({ n: i + 1, date: loanDueDate(loan, i), jar: null, historical: true });
+      }
+      try {
+        await db.transaction('rw', db.loans, db.jarMovements, async () => {
+          await db.loans.add(loan);
+          await db.jarMovements.add(movementRecord('prestamos', loan.borrowed,
+            `Préstamo ${loan.tag}`, 'loan', loan.id, loan.date));
+        });
+        closeSheet(); await refresh();
+        toast(`Préstamo guardado. Entraron ${money(loan.borrowed)} al frasco Préstamos.`);
+      } catch (ex) { err(`No se pudo guardar el préstamo: ${ex.message}`); }
+    };
+  });
+}
+
+function openLoanDetail(id) {
+  const l = state.loans.find((x) => x.id === id);
+  if (!l) return;
+  const paid = l.paidCount || 0;
+  const interest = Math.max(0, l.installments * l.installmentValue - l.borrowed);
+  openSheet(`<h2>${esc(l.tag)}</h2>
+    <div class="kv"><span>Pidieron</span><b>${money(l.borrowed)}</b></div>
+    <div class="kv"><span>Devuelven en total</span><b>${money(l.installments * l.installmentValue)}</b></div>
+    <div class="kv"><span>Interés</span><b>${money(interest)}</b></div>
+    <div class="kv"><span>Quedan por pagar</span><b>${money(loanRemaining(l))}</b></div>
+    <h2>Cuotas</h2>
+    <div class="installments">
+      ${Array.from({ length: l.installments }, (_, i) => {
+        const isPaid = i < paid;
+        const due = loanDueDate(l, i);
+        const record = (l.paidInstallments || []).find((p) => p.n === i + 1);
+        return `<div class="kv"><span>Cuota ${i + 1} · ${fmtDate(due)}
+          ${isPaid && record?.jar ? `<span class="small muted">· salió de ${esc(jarLabel(record.jar))}</span>` : ''}</span>
+          <span><b>${money(l.installmentValue)}</b>
+          <span class="tag ${isPaid ? 'ok' : daysUntil(due) <= 2 ? 'poco' : 'sin'}" style="margin-left:6px">${isPaid ? 'Pagada' : 'Pendiente'}</span></span></div>`;
+      }).join('')}
+    </div>
+    ${paid < l.installments
+      ? `<button class="btn primary block" id="loan-pay" style="margin-top:16px">${icon('check')}Marcar cuota ${paid + 1} pagada</button>`
+      : '<p class="muted" style="margin-top:16px">Préstamo terminado.</p>'}
+    ${paid > 0 ? '<button class="btn block" id="loan-undo" style="margin-top:10px">Deshacer última cuota</button>' : ''}
+    <button class="btn danger block" id="loan-delete" style="margin-top:10px">Borrar préstamo (error de carga)</button>
+    <button class="btn block" data-close style="margin-top:10px">Cerrar</button>`, (sheet) => {
+    sheet.querySelector('[data-close]').onclick = closeSheet;
+    sheet.querySelector('#loan-pay')?.addEventListener('click', () => openPayInstallment(id));
+    sheet.querySelector('#loan-undo')?.addEventListener('click', async () => {
+      try {
+        await db.transaction('rw', db.loans, db.jarMovements, async () => {
+          const fresh = await db.loans.get(id);
+          const lastPaid = (fresh.paidInstallments || []).pop();
+          fresh.paidCount = Math.max(0, (fresh.paidCount || 0) - 1);
+          await db.loans.put(fresh);
+          if (lastPaid && !lastPaid.historical) {
+            const movs = await db.jarMovements.where('refId').equals(id).toArray();
+            const target = movs.filter((m) => m.refType === 'loan-installment')
+              .sort((a, b) => b.date.localeCompare(a.date))[0];
+            if (target) await db.jarMovements.delete(target.id);
+          }
+        });
+        await loadData(); render(); openLoanDetail(id);
+        toast('Última cuota deshecha.');
+      } catch (ex) { showError(ex, 'No se pudo deshacer la cuota'); }
+    });
+    sheet.querySelector('#loan-delete').onclick = () => {
+      openSheet(`<h2>¿Borrar este préstamo?</h2>
+        <p class="muted">Se borra el préstamo y sus movimientos de frasco. Usalo solo si fue un error de carga.</p>
+        <button class="btn primary block" id="loan-del-yes">Sí, borrar</button>
+        <button class="btn block" id="loan-del-no" style="margin-top:10px">Cancelar</button>`, (s2) => {
+        s2.querySelector('#loan-del-no').onclick = () => openLoanDetail(id);
+        s2.querySelector('#loan-del-yes').onclick = async () => {
+          try {
+            await db.transaction('rw', db.loans, db.jarMovements, async () => {
+              await db.jarMovements.where('refId').equals(id).delete();
+              await db.loans.delete(id);
+            });
+            closeSheet(); await refresh();
+            toast('Préstamo borrado.');
+          } catch (ex) { showError(ex, 'No se pudo borrar el préstamo'); }
+        };
+      });
+    };
+  });
+}
+
+function openPayInstallment(id) {
+  const l = state.loans.find((x) => x.id === id);
+  if (!l) return;
+  const n = (l.paidCount || 0) + 1;
+  openSheet(`<h2>Pagar cuota ${n} de ${l.installments}</h2>
+    <p class="muted">${esc(l.tag)} · ${money(l.installmentValue)} · vencía el ${fmtDate(loanDueDate(l, n - 1))}</p>
+    <form id="pay-installment">
+      <div class="field"><label>Salió del frasco</label>
+        <select class="input" name="jar">${jarOptions('mercadopago')}</select></div>
+      <button class="btn primary block" type="submit">${icon('check')}Marcar pagada</button>
+      <button class="btn block" type="button" id="pay-back" style="margin-top:10px">Volver</button>
+    </form>`, (sheet) => {
+    sheet.querySelector('#pay-back').onclick = () => openLoanDetail(id);
+    sheet.querySelector('#pay-installment').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const jar = String(new FormData(ev.target).get('jar'));
+      try {
+        await db.transaction('rw', db.loans, db.jarMovements, async () => {
+          const fresh = await db.loans.get(id);
+          if ((fresh.paidCount || 0) >= fresh.installments) throw new Error('Este préstamo ya está terminado.');
+          fresh.paidCount = (fresh.paidCount || 0) + 1;
+          fresh.paidInstallments = [...(fresh.paidInstallments || []),
+            { n: fresh.paidCount, date: todayKey(), jar }];
+          await db.loans.put(fresh);
+          for (const m of outflowMovements({
+            jar, amount: fresh.installmentValue,
+            reason: `Cuota ${fresh.paidCount} préstamo ${fresh.tag}`,
+            refType: 'loan-installment', refId: id,
+          })) await db.jarMovements.add(m);
+        });
+        await loadData(); render(); openLoanDetail(id);
+        toast(`Cuota ${n} marcada pagada desde ${jarLabel(jar)}.`);
+      } catch (ex) { showError(ex, 'No se pudo marcar la cuota'); }
+    };
+  });
+}
+
+/* ---------------- Frascos ---------------- */
+function personDebtText(id, balance) {
+  if (balance > 0) return `FreeHell le debe ${money(balance)} a ${personName(id)}`;
+  if (balance < 0) return `${personName(id)} debe ${money(-balance)} a FreeHell`;
+  return 'Sin deuda pendiente';
+}
+function viewFrascos() {
+  const bal = jarBalances();
+  return `<main>
+    ${subHeader('Frascos', 'Cuánta plata hay en cada lugar. Tocá un frasco para ver su historial.')}
+    ${alertsHtml()}
+    <div class="row" style="margin:14px 0">
+      <button class="btn primary grow" data-action="jar-transfer">${icon('wallet')}Transferir entre frascos</button>
+    </div>
+    <div class="garment-list">
+      ${JARS.map((j) => `<button class="card wide" data-action="jar-open" data-id="${j.id}">
+        <span class="row"><span class="grow"><b>${j.label}</b>
+          <span class="small muted" style="display:block">${isPersonJar(j.id)
+            ? personDebtText(j.id, bal[j.id] || 0)
+            : j.id === 'gocuotas' ? 'se acredita a Mercado Pago a los 24 días'
+            : j.id === 'prestamos' ? 'plata prestada todavía sin usar'
+            : 'tocá para ver el historial'}</span></span>
+          <b>${isPersonJar(j.id) ? money(Math.abs(bal[j.id] || 0)) : money(bal[j.id] || 0)}</b></span>
+      </button>`).join('')}
+    </div>
+    <p class="small muted" style="margin-top:14px">Los saldos iniciales se editan en
+      <b>Exportar</b> (menú tocando FreeHell). En Mel/Axel, saldo inicial positivo
+      significa que FreeHell le debe; negativo, que debe a FreeHell.</p>
+  </main>`;
+}
+
+function openJarDetail(id) {
+  const bal = jarBalances();
+  const movements = state.movements.filter((m) => m.jar === id);
+  const initial = state.settings.initialBalances[id] || 0;
+  openSheet(`<h2>${esc(jarLabel(id))}</h2>
+    <div class="kv"><span>${isPersonJar(id) ? 'Deuda actual' : 'Saldo actual'}</span>
+      <b>${isPersonJar(id) ? personDebtText(id, bal[id] || 0) : money(bal[id] || 0)}</b></div>
+    <div class="kv"><span>Saldo inicial</span><b>${money(initial)}</b></div>
+    ${isPersonJar(id) ? `<div class="row" style="margin-top:14px">
+        <button class="btn primary grow" id="person-manual">Movimiento manual</button>
+        <button class="btn grow" id="person-settle">Saldar</button>
+      </div>` : ''}
+    <h2>Historial</h2>
+    <div class="installments">
+      ${movements.length ? movements.map((m) => `<div class="kv">
+          <span>${esc(m.reason)}<br><span class="small muted">${fmtDateTime(m.date)}</span></span>
+          <b style="color:${m.amount >= 0 ? 'var(--ok)' : 'var(--danger)'}">${m.amount >= 0 ? '+' : '−'}${money(Math.abs(m.amount)).slice(0)}</b>
+        </div>`).join('')
+        : '<p class="muted">Todavía no hay movimientos en este frasco.</p>'}
+    </div>
+    <button class="btn block" data-close style="margin-top:14px">Cerrar</button>`, (sheet) => {
+    sheet.querySelector('[data-close]').onclick = closeSheet;
+    sheet.querySelector('#person-manual')?.addEventListener('click', () => openPersonManual(id));
+    sheet.querySelector('#person-settle')?.addEventListener('click', () => openPersonSettle(id));
+  });
+}
+
+function openJarTransfer() {
+  const options = (selected) => JARS
+    .filter((j) => !isPersonJar(j.id) && j.id !== 'gocuotas')
+    .map((j) => `<option value="${j.id}"${j.id === selected ? ' selected' : ''}>${j.label}</option>`).join('');
+  openSheet(`<h2>Transferir entre frascos</h2>
+    <p class="muted small">Para cuando cambian efectivo por transferencia o mueven plata
+    prestada. No cuenta como ingreso ni como gasto.</p>
+    <div class="error-box" data-error hidden></div>
+    <form id="transfer-form">
+      <div class="grid-2">
+        <div class="field"><label>Desde</label><select class="input" name="from">${options('efectivo')}</select></div>
+        <div class="field"><label>Hacia</label><select class="input" name="to">${options('mercadopago')}</select></div>
+      </div>
+      <div class="field"><label>Monto</label>
+        <input class="input" name="amount" inputmode="numeric" placeholder="20000" required></div>
+      <div class="field"><label>Nota (opcional)</label>
+        <input class="input" name="note" placeholder="Cambio de efectivo"></div>
+      <button class="btn primary block" type="submit">Transferir</button>
+      <button class="btn block" type="button" data-close style="margin-top:10px">Cancelar</button>
+    </form>`, (sheet) => {
+    const err = (msg) => { const b = sheet.querySelector('[data-error]'); b.hidden = false; b.textContent = msg; };
+    sheet.querySelector('[data-close]').onclick = closeSheet;
+    sheet.querySelector('#transfer-form').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const fd = new FormData(ev.target);
+      const from = String(fd.get('from')), to = String(fd.get('to'));
+      const amount = parseMoney(fd.get('amount'));
+      const note = String(fd.get('note') || '').trim();
+      if (from === to) return err('Elegí dos frascos distintos.');
+      if (amount <= 0) return err('Cargá un monto mayor a $0.');
+      const refId = newId('t');
+      const reason = `Transferencia ${jarLabel(from)} → ${jarLabel(to)}${note ? ` · ${note}` : ''}`;
+      try {
+        await db.jarMovements.bulkAdd([
+          movementRecord(from, -amount, reason, 'transfer', refId),
+          movementRecord(to, amount, reason, 'transfer', refId),
+        ]);
+        closeSheet(); await refresh();
+        toast(`Transferidos ${money(amount)} de ${jarLabel(from)} a ${jarLabel(to)}.`);
+      } catch (ex) { err(`No se pudo transferir: ${ex.message}`); }
+    };
+  });
+}
+
+function openPersonManual(id) {
+  openSheet(`<h2>Movimiento manual · ${personName(id)}</h2>
+    <div class="error-box" data-error hidden></div>
+    <form id="person-manual-form">
+      <div class="field"><label>Tipo</label>
+        <select class="input" name="direction">
+          <option value="owes">${personName(id)} debe a FreeHell</option>
+          <option value="owed">FreeHell le debe a ${personName(id)}</option>
+        </select></div>
+      <div class="field"><label>Monto</label>
+        <input class="input" name="amount" inputmode="numeric" placeholder="10000" required></div>
+      <div class="field"><label>Motivo</label>
+        <input class="input" name="reason" placeholder="Ej: pagó bolsas de su bolsillo" required></div>
+      <div class="field"><label>¿La plata salió/entró de un frasco?</label>
+        <select class="input" name="cashJar">
+          <option value="">No, solo registrar la deuda</option>
+          ${jarOptions('efectivo', { includePerson: false })}
+        </select>
+        <p class="small muted">Ejemplo: si ${personName(id)} sacó efectivo del negocio,
+        elegí Efectivo y baja ese frasco también.</p></div>
+      <button class="btn primary block" type="submit">Guardar movimiento</button>
+      <button class="btn block" type="button" id="person-back" style="margin-top:10px">Volver</button>
+    </form>`, (sheet) => {
+    const err = (msg) => { const b = sheet.querySelector('[data-error]'); b.hidden = false; b.textContent = msg; };
+    sheet.querySelector('#person-back').onclick = () => openJarDetail(id);
+    sheet.querySelector('#person-manual-form').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const fd = new FormData(ev.target);
+      const amount = parseMoney(fd.get('amount'));
+      const reason = String(fd.get('reason')).trim();
+      const direction = String(fd.get('direction'));
+      const cashJar = String(fd.get('cashJar'));
+      if (amount <= 0) return err('Cargá un monto mayor a $0.');
+      if (!reason) return err('Falta el motivo.');
+      const refId = newId('p');
+      const records = [movementRecord(id, direction === 'owes' ? -amount : amount,
+        `${reason} · manual`, 'person-manual', refId)];
+      if (cashJar) {
+        records.push(movementRecord(cashJar, direction === 'owes' ? -amount : amount,
+          `${reason} · ${personName(id)}`, 'person-manual', refId));
+      }
+      try {
+        await db.jarMovements.bulkAdd(records);
+        await loadData(); render(); openJarDetail(id);
+        toast('Movimiento guardado.');
+      } catch (ex) { err(`No se pudo guardar: ${ex.message}`); }
+    };
+  });
+}
+
+function openPersonSettle(id) {
+  const balance = jarBalances()[id] || 0;
+  if (!balance) {
+    openSheet(`<h2>${personName(id)}</h2><p class="muted">No hay deuda pendiente para saldar.</p>
+      <button class="btn primary block" id="settle-back">Volver</button>`, (sheet) => {
+      sheet.querySelector('#settle-back').onclick = () => openJarDetail(id);
+    });
+    return;
+  }
+  const personOwes = balance < 0;
+  openSheet(`<h2>Saldar con ${personName(id)}</h2>
+    <p class="muted">${personDebtText(id, balance)}.</p>
+    <div class="error-box" data-error hidden></div>
+    <form id="person-settle-form">
+      <div class="field"><label>Monto a saldar</label>
+        <input class="input" name="amount" inputmode="numeric" value="${Math.abs(balance)}" required></div>
+      <div class="field"><label>${personOwes ? 'La plata entra al frasco' : 'La plata sale del frasco'}</label>
+        <select class="input" name="cashJar">${jarOptions('mercadopago', { includePerson: false })}</select></div>
+      <button class="btn primary block" type="submit">Saldar</button>
+      <button class="btn block" type="button" id="person-back" style="margin-top:10px">Volver</button>
+    </form>`, (sheet) => {
+    const err = (msg) => { const b = sheet.querySelector('[data-error]'); b.hidden = false; b.textContent = msg; };
+    sheet.querySelector('#person-back').onclick = () => openJarDetail(id);
+    sheet.querySelector('#person-settle-form').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const fd = new FormData(ev.target);
+      const amount = parseMoney(fd.get('amount'));
+      const cashJar = String(fd.get('cashJar'));
+      if (amount <= 0) return err('Cargá un monto mayor a $0.');
+      if (amount > Math.abs(balance)) return err(`El monto supera la deuda de ${money(Math.abs(balance))}.`);
+      const refId = newId('p');
+      const records = personOwes
+        ? [movementRecord(id, amount, `${personName(id)} saldó su deuda`, 'person-settle', refId),
+           movementRecord(cashJar, amount, `Saldo de deuda de ${personName(id)}`, 'person-settle', refId)]
+        : [movementRecord(id, -amount, `FreeHell saldó su deuda con ${personName(id)}`, 'person-settle', refId),
+           movementRecord(cashJar, -amount, `Pago de deuda a ${personName(id)}`, 'person-settle', refId)];
+      try {
+        await db.jarMovements.bulkAdd(records);
+        await loadData(); render(); openJarDetail(id);
+        toast('Deuda saldada.');
+      } catch (ex) { err(`No se pudo saldar: ${ex.message}`); }
+    };
+  });
+}
+
+/* ---------------- Resumen ---------------- */
+function periodRange(period) {
+  const now = new Date();
+  if (period === 'semana') {
+    const from = weekStart(now);
+    const to = new Date(from); to.setDate(to.getDate() + 7);
+    return { from, to, label: 'esta semana' };
+  }
+  if (period === 'mes') {
+    return { from: new Date(now.getFullYear(), now.getMonth(), 1),
+      to: new Date(now.getFullYear(), now.getMonth() + 1, 1), label: 'este mes' };
+  }
+  if (period === '6meses') {
+    return { from: new Date(now.getFullYear(), now.getMonth() - 5, 1),
+      to: new Date(now.getFullYear(), now.getMonth() + 1, 1), label: 'últimos 6 meses' };
+  }
+  return { from: new Date(now.getFullYear(), 0, 1),
+    to: new Date(now.getFullYear() + 1, 0, 1), label: 'este año' };
+}
+const inPeriod = (iso, range) => {
+  const d = new Date(iso);
+  return d >= range.from && d < range.to;
+};
+function resumenData(period) {
+  const range = periodRange(period);
+  const sales = state.sales.filter((s) => inPeriod(s.date, range));
+  const expenses = state.expenses.filter((e) => inPeriod(e.date, range));
+  const orders = state.orders.filter((o) => inPeriod(o.date, range));
+  const totalVendido = sales.reduce((a, s) => a + s.total, 0);
+  const costoVendido = sales.reduce((a, s) =>
+    a + s.items.reduce((x, i) => x + i.cost * i.qty, 0), 0);
+  const ganancia = sales.reduce((a, s) => a + s.netProfit, 0);
+  const gastosNegocio = expenses.filter((e) => e.kind === 'negocio')
+    .reduce((a, e) => a + e.amount, 0);
+  const retiros = expenses.filter((e) => e.kind === 'personal')
+    .reduce((a, e) => a + e.amount, 0);
+  const envios = orders.reduce((a, o) => a + (o.shipping || 0), 0);
+  let interes = 0;
+  for (const loan of state.loans) {
+    const totalInterest = Math.max(0, loan.installments * loan.installmentValue - loan.borrowed);
+    if (!totalInterest || !loan.installments) continue;
+    const perInstallment = totalInterest / loan.installments;
+    for (let i = 0; i < loan.installments; i++) {
+      if (inPeriod(`${loanDueDate(loan, i)}T12:00:00`, range)) interes += perInstallment;
+    }
+  }
+  const resultado = ganancia - gastosNegocio - envios - interes;
+  const articles = sales.reduce((a, s) => a + (s.articles || 0), 0);
+  const inversionPeriodo = orders.reduce((a, o) => a + o.total, 0);
+  const inversionTotal = state.orders.reduce((a, o) => a + o.total, 0);
+  const gananciaAcumulada = state.sales.reduce((a, s) => a + s.netProfit, 0);
+  const stockUnits = state.garments.reduce((a, g) => a + totalQty(g), 0);
+  const stockValue = state.garments.reduce((a, g) => a + totalQty(g) * (g.cost || 0), 0);
+
+  // Gráfico: por día en semana/mes, por mes en 6 meses/año.
+  const buckets = [];
+  if (period === 'semana' || period === 'mes') {
+    for (let d = new Date(range.from); d < range.to; d.setDate(d.getDate() + 1)) {
+      const key = todayKey(d);
+      const daySales = sales.filter((s) => s.date.slice(0, 10) === key);
+      buckets.push({
+        label: period === 'semana'
+          ? d.toLocaleDateString('es-AR', { weekday: 'short' }).replace('.', '')
+          : String(d.getDate()),
+        ventas: daySales.reduce((a, s) => a + s.total, 0),
+        ganancia: daySales.reduce((a, s) => a + s.netProfit, 0),
+      });
+    }
+  } else {
+    for (let d = new Date(range.from); d < range.to; d.setMonth(d.getMonth() + 1)) {
+      const key = monthKey(d);
+      const monthSales = sales.filter((s) => s.date.slice(0, 7) === key);
+      buckets.push({
+        label: d.toLocaleDateString('es-AR', { month: 'short' }).replace('.', ''),
+        ventas: monthSales.reduce((a, s) => a + s.total, 0),
+        ganancia: monthSales.reduce((a, s) => a + s.netProfit, 0),
+      });
+    }
+  }
+
+  const rank = (entries) => [...entries].sort((a, b) => b.value - a.value).slice(0, 5);
+  const byGarment = new Map(), byCategory = new Map(), bySize = new Map(), byMethod = new Map();
+  for (const s of sales) {
+    for (const i of s.items) {
+      if (i.gift) continue;
+      const gKey = `${i.name} · ${i.color}`;
+      byGarment.set(gKey, (byGarment.get(gKey) || 0) + i.qty);
+      const garment = state.garments.find((g) => g.id === i.garmentId);
+      const cKey = garment ? catName(garment.categoryId) : 'sin categoría';
+      byCategory.set(cKey, (byCategory.get(cKey) || 0) + i.qty);
+      bySize.set(i.size, (bySize.get(i.size) || 0) + i.qty);
+    }
+    for (const p of s.payments) {
+      const label = methodById(p.method)?.label || p.method;
+      const cur = byMethod.get(label) || { count: 0, net: 0 };
+      cur.count += 1; cur.net += p.net;
+      byMethod.set(label, cur);
+    }
+  }
+  return {
+    range, sales, totalVendido, costoVendido, ganancia, gastosNegocio, retiros,
+    envios, interes, resultado, articles,
+    ticket: sales.length ? totalVendido / sales.length : 0,
+    inversionPeriodo, inversionTotal, gananciaAcumulada,
+    porRecuperar: Math.max(0, inversionTotal - gananciaAcumulada),
+    stockUnits, stockValue, buckets,
+    rankings: {
+      prendas: rank([...byGarment].map(([label, value]) => ({ label, value }))),
+      categorias: rank([...byCategory].map(([label, value]) => ({ label, value }))),
+      talles: rank([...bySize].map(([label, value]) => ({ label: `Talle ${label}`, value }))),
+      metodos: rank([...byMethod].map(([label, v]) => ({
+        label, value: v.count, extra: `${v.count} pagos · ${money(v.net)}`,
+      }))),
+    },
+  };
+}
+
+function viewResumen() {
+  const period = state.resumen.period;
+  const d = resumenData(period);
+  const bal = jarBalances();
+  const next = nextLoanDue();
+  const periodBtn = (id, label) =>
+    `<button class="chip${period === id ? ' active' : ''}" data-action="resumen-period" data-period="${id}">${label}</button>`;
+  const stat = (label, value, sub = '') => `<div class="card"><div class="label">${label}</div>
+    <div class="value" style="font-size:21px">${value}</div>
+    ${sub ? `<div class="small muted">${sub}</div>` : ''}</div>`;
+  const maxBar = Math.max(1, ...d.buckets.flatMap((b) => [b.ventas, Math.max(0, b.ganancia)]));
+  const rankingHtml = (title, rows, unit) => `<div class="card">
+      <div class="label" style="margin-bottom:6px">${title}</div>
+      ${rows.length ? rows.map((r, i) => `<div class="jar-line">
+          <span>${i + 1}. ${esc(r.label)}</span><b>${esc(r.extra || `${r.value} ${unit}`)}</b></div>`).join('')
+        : '<div class="small muted">Sin ventas en este período.</div>'}
+    </div>`;
+
+  return `<main>
+    <h1>Resumen</h1>
+    <div class="chips" style="padding-top:0">
+      ${periodBtn('semana', 'Semana')}${periodBtn('mes', 'Mes')}
+      ${periodBtn('6meses', '6 meses')}${periodBtn('anio', 'Año')}
+    </div>
+    ${alertsHtml()}
+    <div class="cards-2" style="margin-top:0">
+      ${stat('Total vendido', money(d.totalVendido), `${d.sales.length} ventas · ${d.articles} artículos`)}
+      ${stat('Ganancia neta de ventas', money(d.ganancia), 'precio − costo')}
+      ${stat('Costo de lo vendido', money(d.costoVendido))}
+      ${stat('Ticket promedio', money(d.ticket))}
+      ${stat('Gastos del negocio', money(d.gastosNegocio))}
+      ${stat('Retiros personales', money(d.retiros))}
+    </div>
+    <div class="card wide">
+      <div class="label">Resultado del negocio · ${esc(d.range.label)}</div>
+      <div class="value" style="color:${d.resultado >= 0 ? 'var(--ok)' : 'var(--danger)'}">${money(d.resultado)}</div>
+      <div class="small muted">ganancia neta ${money(d.ganancia)} − gastos negocio ${money(d.gastosNegocio)}
+        − envíos de proveedor ${money(d.envios)} − interés de préstamos ${money(d.interes)}</div>
+    </div>
+
+    <h2>Ventas y ganancia</h2>
+    <div class="card">
+      <div class="chart-legend"><span><i class="dot ventas"></i>Ventas</span>
+        <span><i class="dot ganancia"></i>Ganancia neta</span></div>
+      <div class="chart">
+        ${d.buckets.map((b) => `<div class="chart-col" title="${esc(b.label)}: ventas ${money(b.ventas)}, ganancia ${money(b.ganancia)}">
+            <div class="chart-bars">
+              <span class="bar ventas" style="height:${Math.max(2, (b.ventas / maxBar) * 100)}%"></span>
+              <span class="bar ganancia" style="height:${Math.max(2, (Math.max(0, b.ganancia) / maxBar) * 100)}%"></span>
+            </div><span class="chart-label">${esc(b.label)}</span>
+          </div>`).join('')}
+      </div>
+    </div>
+
+    <h2>Inversión y stock</h2>
+    <div class="cards-2" style="margin-top:0">
+      ${stat('Inversión en mercadería', money(d.inversionPeriodo), `en ${d.range.label}, con envíos`)}
+      ${stat('Valor del stock actual', money(d.stockValue), `${d.stockUnits} prendas a costo`)}
+    </div>
+    <div class="card wide">
+      <div class="label">Inversión por recuperar</div>
+      <div class="value">${money(d.porRecuperar)}</div>
+      <div class="small muted">invertido total ${money(d.inversionTotal)} − ganancia neta acumulada ${money(d.gananciaAcumulada)}${d.porRecuperar === 0 && d.inversionTotal > 0 ? ' · inversión recuperada' : ''}</div>
+    </div>
+
+    <h2>Rankings · ${esc(d.range.label)}</h2>
+    <div class="garment-list">
+      ${rankingHtml('Prendas más vendidas', d.rankings.prendas, 'art.')}
+      ${rankingHtml('Categorías', d.rankings.categorias, 'art.')}
+      ${rankingHtml('Talles', d.rankings.talles, 'art.')}
+      ${rankingHtml('Medios de pago más usados', d.rankings.metodos, '')}
+    </div>
+
+    <h2>Frascos y deudas hoy</h2>
+    <button class="card wide" data-action="go-frascos" style="margin-top:0">
+      ${JARS.map((j) => `<div class="jar-line"><span>${j.label}</span>
+        <b>${isPersonJar(j.id) ? personDebtText(j.id, bal[j.id] || 0) : money(bal[j.id] || 0)}</b></div>`).join('')}
+    </button>
+    <div class="card wide">
+      <div class="jar-line"><span>Deuda total en préstamos</span>
+        <b>${money(state.loans.reduce((a, l) => a + loanRemaining(l), 0))}</b></div>
+      <div class="jar-line"><span>Próxima cuota</span>
+        <b>${next ? `${money(next.loan.installmentValue)} · ${fmtDate(next.due)}` : 'sin cuotas'}</b></div>
+    </div>
+
+    <h2>Secciones</h2>
+    <div class="cards-2" style="margin-top:0">
+      <button class="card" data-action="go-gastos"><div class="label">${icon('receipt')}Gastos</div>
+        <div class="small muted" style="margin-top:6px">negocio y retiros</div></button>
+      <button class="card" data-action="go-prestamos"><div class="label">${icon('hand')}Préstamos</div>
+        <div class="small muted" style="margin-top:6px">cuotas y vencimientos</div></button>
+      <button class="card" data-action="go-frascos"><div class="label">${icon('wallet')}Frascos</div>
+        <div class="small muted" style="margin-top:6px">saldos e historiales</div></button>
+      <button class="card" data-action="calculator"><div class="label">${icon('calc')}Calculadora</div>
+        <div class="small muted" style="margin-top:6px">comisiones</div></button>
+    </div>
+
+    <h2>Exportar resumen</h2>
+    <div class="row">
+      <button class="btn primary grow" data-action="resumen-share">${icon('share')}Compartir</button>
+      <button class="btn grow" data-action="resumen-download">Descargar texto</button>
+    </div>
+  </main>`;
+}
+
+function resumenText() {
+  const d = resumenData(state.resumen.period);
+  const bal = jarBalances();
+  const lines = [
+    `FreeHell — Resumen ${d.range.label}`,
+    `Total vendido: ${money(d.totalVendido)} (${d.sales.length} ventas · ${d.articles} artículos)`,
+    `Costo de lo vendido: ${money(d.costoVendido)}`,
+    `Ganancia neta de ventas: ${money(d.ganancia)}`,
+    `Gastos del negocio: ${money(d.gastosNegocio)}`,
+    `Envíos de proveedor: ${money(d.envios)}`,
+    `Interés de préstamos: ${money(d.interes)}`,
+    `Resultado del negocio: ${money(d.resultado)}`,
+    `Retiros personales: ${money(d.retiros)}`,
+    `Ticket promedio: ${money(d.ticket)}`,
+    `Inversión en mercadería del período: ${money(d.inversionPeriodo)}`,
+    `Valor del stock actual: ${money(d.stockValue)} (${d.stockUnits} prendas)`,
+    `Inversión por recuperar: ${money(d.porRecuperar)}`,
+    '',
+    'Frascos hoy:',
+    ...JARS.map((j) => `- ${j.label}: ${isPersonJar(j.id)
+      ? personDebtText(j.id, bal[j.id] || 0) : money(bal[j.id] || 0)}`),
+    `Deuda en préstamos: ${money(state.loans.reduce((a, l) => a + loanRemaining(l), 0))}`,
+  ];
+  return lines.join('\n');
+}
+async function shareResumen() {
+  const text = resumenText();
+  if (navigator.share) {
+    try { await navigator.share({ title: 'Resumen FreeHell', text }); return; }
+    catch (e) { if (e?.name === 'AbortError') return; }
+  }
+  window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank');
+}
+
+
 /* ---------------- Calculadora de comisiones ---------------- */
 function openCalculator() {
   let net = '12000';
@@ -991,7 +2443,7 @@ const ALL_TABLES = ['garments', 'categories', 'sales', 'jarMovements', 'settings
   'orders', 'expenses', 'expenseCategories', 'loans'];
 
 async function exportBackup() {
-  const data = { app: 'freehell', version: 1, exportedAt: new Date().toISOString(), tables: {} };
+  const data = { app: 'freehell', version: 2, exportedAt: new Date().toISOString(), tables: {} };
   for (const t of ALL_TABLES) {
     const rows = await db[t].toArray();
     for (const row of rows) {
@@ -1030,10 +2482,15 @@ async function importBackup(file) {
 
 async function loadDemo() {
   const cat = (name) => state.categories.find((c) => c.name === name)?.id || null;
+  const ecat = (name) => state.expenseCategories.find((c) => c.name === name);
   const now = new Date();
   const iso = (daysAgo, h = 12) => {
     const d = new Date(now); d.setDate(d.getDate() - daysAgo); d.setHours(h, 15, 0, 0);
     return d.toISOString();
+  };
+  const datePlus = (days) => {
+    const d = new Date(now); d.setDate(d.getDate() + days);
+    return todayKey(d);
   };
   const demoGarments = [
     { name: 'Conjunto Aurora', color: 'negro', categoryId: cat('bralettes con aro'), price: 18500, cost: 9000, sizes: [{ size: '90', qty: 2 }, { size: '95', qty: 1 }] },
@@ -1042,11 +2499,12 @@ async function loadDemo() {
     { name: 'Pijama Luna', color: 'rosa', categoryId: cat('pijamas'), price: 22000, cost: 11000, sizes: [{ size: 'M', qty: 3 }, { size: 'L', qty: 2 }] },
     { name: 'Bombi Encaje', color: 'blanco', categoryId: cat('bombis'), price: 6500, cost: 2800, sizes: [{ size: 'M', qty: 1 }] },
     { name: 'Triangulito Sol', color: 'rojo', categoryId: cat('triangulitos'), price: 12000, cost: 5500, sizes: [{ size: '90', qty: 0 }] },
+    { name: 'Conjunto Brisa', color: 'celeste', categoryId: cat('armados'), price: 20000, cost: 10000, sizes: [{ size: '90', qty: 2 }, { size: '95', qty: 2 }] },
   ].map((g) => ({
     ...g, id: newId('g'), photo: null, demo: true,
     createdAt: iso(20), updatedAt: iso(20),
   }));
-  const g0 = demoGarments[0], g2 = demoGarments[2], g3 = demoGarments[3];
+  const g0 = demoGarments[0], g2 = demoGarments[2], g3 = demoGarments[3], g6 = demoGarments[6];
   const demoSales = [
     { date: iso(0, 11), seller: 'Axel', items: [{ garmentId: g0.id, name: g0.name, color: g0.color, size: '90', qty: 2, price: 18500, cost: 9000, gift: false }],
       payments: [{ method: 'efectivo', net: 37000, commissionPct: 0, charged: 37000, jar: 'efectivo' }] },
@@ -1054,6 +2512,9 @@ async function loadDemo() {
       payments: [{ method: 'transferencia', net: 14000, commissionPct: 0, charged: 14000, jar: 'mercadopago' }] },
     { date: iso(3, 16), seller: 'Axel', items: [{ garmentId: g3.id, name: g3.name, color: g3.color, size: 'M', qty: 1, price: 22000, cost: 11000, gift: false }],
       payments: [{ method: 'gocuotas', net: 22000, commissionPct: 12, charged: grossUp(22000, 12), jar: 'gocuotas' }] },
+    // Go Cuotas de hace 25 días: al cargar el demo se acredita a Mercado Pago.
+    { date: iso(25, 16), seller: 'Mel', items: [{ garmentId: g6.id, name: g6.name, color: g6.color, size: '90', qty: 1, price: 20000, cost: 10000, gift: false }],
+      payments: [{ method: 'gocuotas', net: 20000, commissionPct: 12, charged: grossUp(20000, 12), jar: 'gocuotas' }] },
   ].map((s) => ({
     ...s, id: newId('s'), demo: true, balanceDue: 0, status: 'completa',
     customer: { name: '', phone: '' },
@@ -1061,29 +2522,105 @@ async function loadDemo() {
     netProfit: s.items.reduce((a, i) => a + (i.price - i.cost) * i.qty, 0),
     articles: s.items.reduce((a, i) => a + i.qty, 0),
   }));
-  await db.transaction('rw', db.garments, db.sales, db.jarMovements, async () => {
-    await db.garments.bulkAdd(demoGarments);
-    await db.sales.bulkAdd(demoSales);
-    for (const s of demoSales) for (const p of s.payments) {
-      await db.jarMovements.add({
-        id: newId('m'), date: s.date, jar: p.jar, amount: p.net,
-        reason: `Venta ${methodById(p.method).label} (demo)`, refType: 'sale', refId: s.id, demo: true,
-      });
-    }
+
+  const demoInvoice = (supplier) => new Blob(
+    [`Factura de prueba — ${supplier}\nDatos ficticios de FreeHell.`], { type: 'text/plain' });
+  const demoOrders = [
+    {
+      id: newId('o'), date: iso(18), supplier: 'Madizon', status: 'recibido',
+      receivedDate: iso(15), shipping: 8000, total: 208000, jar: 'prestamos',
+      paid: true, demo: true, invoice: demoInvoice('Madizon'),
+      invoiceName: 'factura-madizon-demo.txt', invoiceType: 'text/plain',
+      items: [{ garmentId: g6.id, name: g6.name, color: g6.color, categoryId: g6.categoryId,
+        price: 20000, cost: 10000, createdNew: false,
+        sizes: [{ size: '90', qty: 10 }, { size: '95', qty: 10 }] }],
+    },
+    {
+      id: newId('o'), date: iso(2), supplier: 'Luna Íntima', status: 'pendiente',
+      shipping: 3000, total: 49000, jar: 'efectivo',
+      paid: true, demo: true, invoice: demoInvoice('Luna Íntima'),
+      invoiceName: 'factura-luna-intima-demo.txt', invoiceType: 'text/plain',
+      items: [{ garmentId: g3.id, name: g3.name, color: g3.color, categoryId: g3.categoryId,
+        price: 22000, cost: 11500, createdNew: false,
+        sizes: [{ size: 'M', qty: 2 }, { size: 'L', qty: 2 }] }],
+    },
+  ];
+  demoOrders[0].receivedItems = demoOrders[0].items;
+
+  const monoDate = new Date(now.getFullYear(), now.getMonth(), Math.min(15, now.getDate()), 12);
+  const demoExpenses = [
+    { name: 'bolsas', amount: 12000, jar: 'mercadopago', date: iso(2), note: 'bolsas con logo (demo)' },
+    { name: 'stickers', amount: 8000, jar: 'efectivo', date: iso(5), note: '' },
+    { name: 'monotributo', amount: 35000, jar: 'mercadopago', date: monoDate.toISOString(), note: '' },
+    { name: 'comida', amount: 15000, jar: 'efectivo', date: iso(1), note: '' },
+    { name: 'gastos Mel', amount: 10000, jar: 'mercadopago', date: iso(3), note: 'demo: suma deuda de Mel' },
+  ].map((e) => {
+    const c = ecat(e.name);
+    return {
+      id: newId('e'), amount: e.amount, categoryId: c?.id || null,
+      categoryName: e.name, kind: c?.kind || 'negocio',
+      date: e.date, jar: e.jar, note: e.note, demo: true,
+    };
   });
+
+  const loan1FirstDue = addMonths(datePlus(2), -4); // próxima cuota en 2 días
+  const loan2FirstDue = addMonths(datePlus(10), -2);
+  const demoLoans = [
+    { id: newId('l'), tag: 'Mercadería', borrowed: 150000, installments: 12,
+      installmentValue: 15000, firstDue: loan1FirstDue, paidCount: 4, demo: true,
+      date: iso(125), paidInstallments: [1, 2, 3, 4].map((n) => ({ n, historical: true })) },
+    { id: newId('l'), tag: 'Perchero y perchas', borrowed: 70000, installments: 6,
+      installmentValue: 13000, firstDue: loan2FirstDue, paidCount: 2, demo: true,
+      date: iso(65), paidInstallments: [1, 2].map((n) => ({ n, historical: true })) },
+  ];
+
+  await db.transaction('rw',
+    [db.garments, db.sales, db.jarMovements, db.orders, db.expenses, db.loans], async () => {
+      await db.garments.bulkAdd(demoGarments);
+      await db.sales.bulkAdd(demoSales);
+      await db.orders.bulkAdd(demoOrders);
+      await db.expenses.bulkAdd(demoExpenses);
+      await db.loans.bulkAdd(demoLoans);
+      const movements = [
+        movementRecord('mercadopago', 300000, 'Saldo inicial (demo)', 'demo-initial', 'demo', iso(30), true),
+        movementRecord('efectivo', 80000, 'Saldo inicial (demo)', 'demo-initial', 'demo', iso(30), true),
+      ];
+      for (const s of demoSales) for (const p of s.payments) {
+        movements.push(movementRecord(p.jar, p.net,
+          `Venta ${methodById(p.method).label} (demo)`, 'sale', s.id, s.date, true));
+      }
+      for (const o of demoOrders) {
+        movements.push(...outflowMovements({
+          jar: o.jar, amount: o.total, reason: `Pedido a ${o.supplier} (demo)`,
+          refType: 'order', refId: o.id, date: o.date, demo: true,
+        }));
+      }
+      for (const e of demoExpenses) movements.push(...expenseMovements(e));
+      for (const l of demoLoans) {
+        movements.push(movementRecord('prestamos', l.borrowed,
+          `Préstamo ${l.tag} (demo)`, 'loan', l.id, l.date, true));
+      }
+      await db.jarMovements.bulkAdd(movements);
+    });
 }
 
 async function clearDemo() {
-  await db.transaction('rw', db.garments, db.sales, db.jarMovements, async () => {
-    const demoSales = (await db.sales.toArray()).filter((s) => s.demo);
-    for (const s of demoSales) await db.jarMovements.where('refId').equals(s.id).delete();
-    await db.sales.bulkDelete(demoSales.map((s) => s.id));
-    const demoGarments = (await db.garments.toArray()).filter((g) => g.demo);
-    await db.garments.bulkDelete(demoGarments.map((g) => g.id));
-    const demoMovs = (await db.jarMovements.toArray()).filter((m) => m.demo);
-    await db.jarMovements.bulkDelete(demoMovs.map((m) => m.id));
-  });
+  await db.transaction('rw',
+    [db.garments, db.sales, db.jarMovements, db.orders, db.expenses, db.loans], async () => {
+      const demoIds = new Set();
+      for (const table of [db.sales, db.orders, db.expenses, db.loans]) {
+        const rows = (await table.toArray()).filter((r) => r.demo);
+        rows.forEach((r) => demoIds.add(r.id));
+        await table.bulkDelete(rows.map((r) => r.id));
+      }
+      const demoGarments = (await db.garments.toArray()).filter((g) => g.demo);
+      await db.garments.bulkDelete(demoGarments.map((g) => g.id));
+      const demoMovs = (await db.jarMovements.toArray())
+        .filter((m) => m.demo || demoIds.has(m.refId));
+      await db.jarMovements.bulkDelete(demoMovs.map((m) => m.id));
+    });
 }
+
 
 function openExport() {
   const bal = state.settings.initialBalances;
@@ -1103,7 +2640,8 @@ function openExport() {
     <button class="btn block" id="exp-save-balances">Guardar saldos iniciales</button>
 
     <h2>Datos de prueba</h2>
-    <p class="small muted">Prendas y ventas ficticias para probar la app. Se borran sin tocar tus datos reales.</p>
+    <p class="small muted">Prendas, ventas, pedidos, gastos, préstamos y frascos ficticios
+    para probar la app. Se borran sin tocar tus datos reales.</p>
     <div class="row">
       <button class="btn grow" id="exp-demo">Cargar datos de prueba</button>
       <button class="btn danger grow" id="exp-demo-clear">Borrar datos de prueba</button>
@@ -1142,7 +2680,14 @@ function openExport() {
       } catch (e) { showError(e, 'No se pudieron guardar los saldos'); }
     };
     sheet.querySelector('#exp-demo').onclick = async () => {
-      try { await loadDemo(); closeSheet(); await refresh(); toast('Datos de prueba cargados.'); }
+      if (state.garments.some((g) => g.demo) || state.orders.some((o) => o.demo)) {
+        toast('Los datos de prueba ya están cargados. Borralos antes de volver a cargarlos.', { error: true });
+        return;
+      }
+      try {
+        await loadDemo(); await loadData(); await processGoCuotas();
+        closeSheet(); await refresh(); toast('Datos de prueba cargados.');
+      }
       catch (e) { showError(e, 'No se pudieron cargar los datos de prueba'); }
     };
     sheet.querySelector('#exp-demo-clear').onclick = async () => {
@@ -1178,13 +2723,6 @@ function toggleTheme() {
 }
 
 /* ---------------- Navegación y render ---------------- */
-function placeholderView(section, ic) {
-  return `<main><h1>${section}</h1>
-    <div class="placeholder-view">${icon(ic)}
-      <p><b>${section}</b> viene en la próxima fase.</p>
-      <p>En esta primera versión ya funcionan Inicio, Catálogo y Vender con datos reales.</p>
-    </div></main>`;
-}
 function bottomNav() {
   const item = (view, ic, label) =>
     `<button class="nav-item${state.view === view ? ' active' : ''}" data-action="nav" data-view="${view}">${icon(ic)}${label}</button>`;
@@ -1205,8 +2743,11 @@ function render() {
     inicio: viewInicio,
     catalogo: viewCatalogo,
     vender: viewVender,
-    mercaderia: () => placeholderView('Mercadería', 'box'),
-    resumen: () => placeholderView('Resumen', 'chart'),
+    mercaderia: viewMercaderia,
+    resumen: viewResumen,
+    gastos: viewGastos,
+    prestamos: viewPrestamos,
+    frascos: viewFrascos,
   };
   $('#app').innerHTML = views[state.view]() + bottomNav();
   bindEvents();
@@ -1264,6 +2805,7 @@ function handleInput(action, el) {
     case 'cust-name': state.customer.name = v; break;
     case 'cust-phone': state.customer.phone = v; break;
     case 'pay-paidnow': state.pay.paidNow = v; keepFocus(); break;
+    case 'gastos-cat': state.gastos.categoryId = v; render(); break;
   }
 }
 
@@ -1275,7 +2817,42 @@ async function handleAction(action, el) {
     case 'nav': go(el.dataset.view); break;
     case 'go-vender': go('vender'); break;
     case 'go-catalogo': go('catalogo'); break;
-    case 'soon': comingSoon(el.dataset.section); break;
+    case 'back': go(state.returnTo || 'inicio'); break;
+    case 'go-gastos': state.returnTo = state.view === 'resumen' ? 'resumen' : 'inicio'; go('gastos'); break;
+    case 'go-prestamos': state.returnTo = state.view === 'resumen' ? 'resumen' : 'inicio'; go('prestamos'); break;
+    case 'go-frascos': state.returnTo = state.view === 'resumen' ? 'resumen' : 'inicio'; go('frascos'); break;
+    case 'calculator': openCalculator(); break;
+    case 'order-new': openOrderForm(); break;
+    case 'order-open': openOrderDetail(el.dataset.id); break;
+    case 'expense-new': openExpenseForm(); break;
+    case 'expense-edit': openExpenseForm(state.expenses.find((e) => e.id === el.dataset.id)); break;
+    case 'expense-delete': deleteExpense(el.dataset.id); break;
+    case 'expense-categories': openExpenseCategories(); break;
+    case 'gastos-kind': state.gastos.kind = el.dataset.kind; render(); break;
+    case 'loan-new': openLoanForm(); break;
+    case 'loan-open': openLoanDetail(el.dataset.id); break;
+    case 'jar-open': openJarDetail(el.dataset.id); break;
+    case 'jar-transfer': openJarTransfer(); break;
+    case 'resumen-period': state.resumen.period = el.dataset.period; render(); break;
+    case 'resumen-share': await shareResumen(); break;
+    case 'resumen-download':
+      download(`freehell-resumen-${state.resumen.period}-${todayKey()}.txt`,
+        new Blob([resumenText()], { type: 'text/plain;charset=utf-8' }));
+      toast('Resumen descargado.');
+      break;
+    case 'mono-pay': openExpenseForm(null, { categoryName: 'monotributo' }); break;
+    case 'mono-later':
+      localStorage.setItem('freehell-mono-dismiss', todayKey());
+      render();
+      toast('Monotributo queda pendiente: el aviso vuelve mañana.');
+      break;
+    case 'gc-dismiss': {
+      const dismissed = new Set(JSON.parse(localStorage.getItem('freehell-gc-dismissed') || '[]'));
+      dismissed.add(el.dataset.id);
+      localStorage.setItem('freehell-gc-dismissed', JSON.stringify([...dismissed]));
+      render();
+      break;
+    }
     case 'catalog-cat': state.catalog.cat = el.dataset.cat; render(); break;
     case 'sell-cat': state.sell.cat = el.dataset.cat; render(); break;
     case 'catalog-only': state.catalog.onlyAvailable = !state.catalog.onlyAvailable; render(); break;
@@ -1322,7 +2899,12 @@ async function boot() {
   try {
     await seedIfEmpty();
     await loadData();
+    const credited = await processGoCuotas();
     render();
+    if (credited.length) {
+      const total = credited.reduce((a, m) => a + m.amount, 0);
+      toast(`Go Cuotas acreditado: entraron ${money(total)} a Mercado Pago.`);
+    }
   } catch (e) {
     $('#app').innerHTML = `<main><div class="error-box" style="margin-top:32px">
       <b>No se pudo abrir la base de datos de FreeHell.</b><br>

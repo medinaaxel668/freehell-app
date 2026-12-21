@@ -1,4 +1,4 @@
-# FreeHell — app web (fase 1)
+# FreeHell — app web (fase 2)
 
 App web instalable (PWA) para FreeHell: stock, ventas y balance.
 Vanilla HTML/CSS/JS + Dexie (IndexedDB), igual que trading-journal.
@@ -19,16 +19,34 @@ Vanilla HTML/CSS/JS + Dexie (IndexedDB), igual que trading-journal.
   MP débito 14%, MP crédito 16%, Naranja X 12%, editables), mini calculadora
   de vuelto al tocar Efectivo, descuento de stock, movimientos de frasco y
   deshacer venta.
-- **Calculadora** de comisiones y **Exportar**: respaldo JSON descargable e
-  importable, saldos iniciales de frascos y datos de prueba cargables/borrables.
+- **Mercadería**: pedidos a proveedores (existentes o nuevos), prendas del
+  catálogo o nuevas creadas ahí, envío que suma solo al total, factura
+  guardada y descargable, pedido pendiente hasta recibirlo (al recibir se
+  definen talles/colores reales y recién ahí entra el stock; el último costo
+  queda para todas las unidades). Sin "quién lo cargó".
+- **Gastos**: negocio vs personales/retiros, categorías administrables,
+  filtros, editar/borrar corrige el frasco, aviso de monotributo desde el 15
+  hasta marcarlo pagado.
+- **Préstamos**: cuotas ya pagadas para préstamos activos, detalle cuota por
+  cuota, marcar pagada desde un frasco, avisos de vencimiento (2 días, 1 día,
+  hoy) dentro de la app.
+- **Frascos**: Mercado Pago, Efectivo, Go Cuotas (acredita a Mercado Pago a
+  los 24 días con aviso), Préstamos, Mel y Axel automáticos (debe a FreeHell /
+  FreeHell le debe) con movimientos manuales y saldar; historial por frasco y
+  transferencias entre frascos.
+- **Resumen**: semana/mes/6 meses/año, resultado del negocio (resta gastos,
+  envíos e interés de préstamos), inversión por recuperar, valor del stock,
+  gráfico ventas/ganancia, rankings y exportar/compartir el resumen.
+- **Calculadora** de comisiones y **Exportar**: respaldo JSON completo
+  descargable e importable, saldos iniciales de frascos y datos de prueba
+  cargables/borrables sin tocar los reales.
 
-## Qué viene en la fase 2
+## Qué viene después
 
-Mercadería (pedidos, recepción, facturas), Gastos, Préstamos, Frascos
-completos (transferencias, Go Cuotas a 24 días, Mel/Axel automático), Resumen
-con gráficos/rankings/exportación, notificaciones y **sincronización entre los
-dos celulares con Dexie Cloud** (base separada de FreeHell; `js/db.js` ya está
-preparado, no tocar la base del trading-journal).
+**Sincronización entre los dos celulares con Dexie Cloud** (base separada de
+FreeHell; `js/db.js` ya está preparado, no tocar la base del trading-journal)
+y notificaciones push reales. Por ahora los avisos (monotributo, cuotas,
+Go Cuotas acreditado) se ven dentro de la app al abrirla.
 
 > En esta fase los datos viven **en cada celular por separado**. Descargá un
 > respaldo desde el menú Exportar cada tanto.
@@ -64,7 +82,7 @@ index.html            pantalla única (SPA)
 css/styles.css        estilos, bordó #872840, claro/oscuro
 js/db.js              Dexie: tablas, categorías iniciales, comisiones
 js/utils.js           formato $, fechas, compresión de fotos, respaldo
-js/app.js             vistas Inicio / Catálogo / Vender y lógica
+js/app.js             vistas y lógica de todas las secciones
 manifest.webmanifest  datos de instalación PWA
 sw.js                 service worker (caché versionada)
 icons/                íconos de la app
