@@ -1,7 +1,7 @@
 // FreeHell — service worker
 // Subí la versión (v2, v3…) en cada publicación para que los celulares
 // descarten la caché vieja y tomen los archivos nuevos.
-const CACHE_VERSION = 'freehell-v3';
+const CACHE_VERSION = 'freehell-v4';
 const APP_SHELL = [
   './',
   './index.html',

@@ -653,7 +653,8 @@ function viewVender() {
         return `<div class="cart-item">
           ${g ? photoHtml(g, 'photo') : '<div class="photo-placeholder">F</div>'}
           <div class="grow"><b>${esc(i.name)} · ${esc(i.color)}</b>
-            <div class="small muted">Talle ${esc(i.size)}${i.gift ? ' · regalito' : ''} · ${money(i.price)} c/u</div></div>
+            <div class="small muted">Talle ${esc(i.size)}${i.gift ? ' · regalito' : ''} · ${money(i.price)} c/u</div>
+            <button class="link-btn" data-action="cart-edit" data-idx="${idx}">Editar precio / regalito</button></div>
           <span class="stepper">
             <button data-action="cart-step" data-idx="${idx}" data-step="-1" aria-label="Quitar uno">−</button>
             <span class="n">${i.qty}</span>
@@ -663,7 +664,7 @@ function viewVender() {
         </div>`;
       }).join('') : '<div class="empty">Tocá una prenda de arriba para agregarla al carrito.</div>'}
       ${total > 50000 && !state.cart.some((i) => i.gift)
-        ? `<p class="small muted" style="margin:12px 0 0">La compra supera $50.000: si quieren, pueden sumar un regalito tocando una prenda y marcando “regalito”.</p>` : ''}
+        ? `<p class="small muted" style="margin:12px 0 0">La compra supera $50.000: si quieren, pueden sumar un regalito agregando una prenda y tocando “Editar” en el carrito.</p>` : ''}
       <div class="total-line" style="margin-top:10px"><span>Total</span><b>${money(total)}</b></div>
       <div class="total-line small muted"><span>Ganancia neta de esta venta</span><span>${money(cartProfit())}</span></div>
     </div>
@@ -704,68 +705,93 @@ function viewVender() {
   </main>`;
 }
 
+function addToCart(g, size, { qty = 1, price = g.price, gift = false } = {}) {
+  const existing = state.cart.find((i) =>
+    i.garmentId === g.id && i.size === size && i.gift === gift && i.price === price);
+  if (existing) existing.qty += qty;
+  else state.cart.push({
+    garmentId: g.id, name: g.name, color: g.color, size,
+    qty, price, cost: g.cost, gift,
+  });
+  render();
+  toast(`${g.name} ${g.color} talle ${size} agregado al carrito.`);
+}
+
 function openSellPick(garmentId) {
   const g = state.garments.find((x) => x.id === garmentId);
   if (!g) return;
-  let selectedSize = null;
-  let qty = 1;
-  let gift = false;
-  const available = (s) => s.qty - inCartQty(g.id, s.size);
+  const availableSizes = (g.sizes || [])
+    .map((s) => ({ ...s, available: s.qty - inCartQty(g.id, s.size) }))
+    .filter((s) => s.available > 0);
+
+  if (!availableSizes.length) {
+    toast('Esa prenda ya está toda en el carrito.', { error: true });
+    return;
+  }
+  // Un solo talle disponible: se carga directo, sin elegir nada.
+  if (availableSizes.length === 1) {
+    addToCart(g, availableSizes[0].size);
+    return;
+  }
+  // Varios talles: hoja chica solo para elegir el talle, como en el mockup.
+  openSheet(`
+    <h2 style="margin-bottom:4px">${esc(g.name)}</h2>
+    <p class="muted" style="margin:0 0 16px">${esc(g.color)} · ${money(g.price)} · elegí el talle</p>
+    <div class="size-pick">
+      ${availableSizes.map((s) => `<button class="size-btn" data-pick-size="${esc(s.size)}">
+        Talle ${esc(s.size)}<small>${s.available} disponible${s.available === 1 ? '' : 's'}</small></button>`).join('')}
+    </div>
+    <button class="btn block" data-close style="margin-top:16px">Cancelar</button>`, (sheet) => {
+    sheet.querySelector('[data-close]').onclick = closeSheet;
+    $$('[data-pick-size]', sheet).forEach((b) => {
+      b.onclick = () => { closeSheet(); addToCart(g, b.dataset.pickSize); };
+    });
+  });
+}
+
+/* Editar un ítem ya en el carrito: cantidad, precio/descuento y regalito */
+function openCartEdit(idx) {
+  const item = state.cart[idx];
+  if (!item) return;
+  const g = state.garments.find((x) => x.id === item.garmentId);
+  const stock = g?.sizes.find((s) => s.size === item.size)?.qty ?? item.qty;
+  const othersQty = state.cart.reduce((a, i, j) =>
+    a + (j !== idx && i.garmentId === item.garmentId && i.size === item.size ? i.qty : 0), 0);
+  const maxQty = Math.max(1, stock - othersQty);
+  let qty = item.qty;
+  let gift = item.gift;
   const renderSheet = () => {
     openSheet(`
-      <div class="row">${photoHtml(g)}
-        <div class="grow"><h2 style="margin:0">${esc(g.name)} · ${esc(g.color)}</h2>
-        <div class="muted">${esc(catName(g.categoryId))}</div>
-        <div style="font-weight:800;color:var(--brand);font-size:18px">${money(g.price)}</div></div>
-      </div>
-      <div class="field" style="margin-top:16px"><label>Talle</label>
-        <div class="size-pick">
-          ${(g.sizes || []).filter((s) => available(s) > 0).map((s) =>
-            `<button class="size-btn${selectedSize === s.size ? ' active' : ''}" data-pick-size="${esc(s.size)}">
-              ${esc(s.size)}<small>quedan ${available(s)}</small></button>`).join('')
-            || '<p class="muted">Sin talles disponibles (pueden estar ya en el carrito).</p>'}
-        </div></div>
+      <h2 style="margin-bottom:4px">${esc(item.name)}</h2>
+      <p class="muted" style="margin:0 0 16px">${esc(item.color)} · Talle ${esc(item.size)}</p>
       <div class="grid-2">
         <div class="field"><label>Cantidad</label>
           <span class="stepper">
-            <button type="button" id="pick-minus" aria-label="Menos">−</button>
+            <button type="button" id="edit-minus" aria-label="Menos">−</button>
             <span class="n">${qty}</span>
-            <button type="button" id="pick-plus" aria-label="Más">+</button>
+            <button type="button" id="edit-plus" aria-label="Más">+</button>
           </span></div>
         <div class="field"><label>Precio (editable, para descuento)</label>
-          <input class="input" id="pick-price" inputmode="numeric" value="${gift ? 0 : g.price}" ${gift ? 'disabled' : ''}></div>
+          <input class="input" id="edit-price" inputmode="numeric" value="${gift ? 0 : item.price}" ${gift ? 'disabled' : ''}></div>
       </div>
       <span class="switch-row" style="margin-bottom:16px">
-        <button class="switch${gift ? ' on' : ''}" id="pick-gift" role="switch" aria-checked="${gift}" aria-label="Regalito"></button>
+        <button class="switch${gift ? ' on' : ''}" id="edit-gift" role="switch" aria-checked="${gift}" aria-label="Regalito"></button>
         Regalito ($0, descuenta stock y no cuenta en el círculo)</span>
       <div class="error-box" data-error hidden></div>
-      <button class="btn primary block" id="pick-add">${icon('bag')}Agregar al carrito</button>
+      <button class="btn primary block" id="edit-save">Guardar</button>
       <button class="btn block" data-close style="margin-top:10px">Cancelar</button>`, (sheet) => {
       sheet.querySelector('[data-close]').onclick = closeSheet;
-      $$('[data-pick-size]', sheet).forEach((b) => {
-        b.onclick = () => { selectedSize = b.dataset.pickSize; qty = 1; renderSheet(); };
-      });
-      sheet.querySelector('#pick-minus').onclick = () => { qty = Math.max(1, qty - 1); renderSheet(); };
-      sheet.querySelector('#pick-plus').onclick = () => {
-        const s = g.sizes.find((x) => x.size === selectedSize);
-        const max = s ? available(s) : 1;
-        qty = Math.min(max, qty + 1); renderSheet();
-      };
-      sheet.querySelector('#pick-gift').onclick = () => { gift = !gift; renderSheet(); };
-      sheet.querySelector('#pick-add').onclick = () => {
-        const err = (msg) => { const b = sheet.querySelector('[data-error]'); b.hidden = false; b.textContent = msg; };
-        if (!selectedSize) return err('Elegí un talle primero.');
-        const price = gift ? 0 : parseMoney(sheet.querySelector('#pick-price').value);
-        if (!gift && price < 0) return err('El precio no puede ser negativo.');
-        const existing = state.cart.find((i) =>
-          i.garmentId === g.id && i.size === selectedSize && i.gift === gift && i.price === price);
-        if (existing) existing.qty += qty;
-        else state.cart.push({
-          garmentId: g.id, name: g.name, color: g.color, size: selectedSize,
-          qty, price, cost: g.cost, gift,
-        });
+      sheet.querySelector('#edit-minus').onclick = () => { qty = Math.max(1, qty - 1); renderSheet(); };
+      sheet.querySelector('#edit-plus').onclick = () => { qty = Math.min(maxQty, qty + 1); renderSheet(); };
+      sheet.querySelector('#edit-gift').onclick = () => { gift = !gift; renderSheet(); };
+      sheet.querySelector('#edit-save').onclick = () => {
+        const price = gift ? 0 : parseMoney(sheet.querySelector('#edit-price').value);
+        if (!gift && price < 0) {
+          const b = sheet.querySelector('[data-error]');
+          b.hidden = false; b.textContent = 'El precio no puede ser negativo.'; return;
+        }
+        item.qty = qty; item.price = price; item.gift = gift;
         closeSheet(); render();
-        toast(`${g.name} ${g.color} talle ${selectedSize} agregado al carrito.`);
       };
     });
   };
@@ -1257,6 +1283,7 @@ async function handleAction(action, el) {
     case 'garment-delete': deleteGarment(el.dataset.id); break;
     case 'categories': openCategories(); break;
     case 'sell-pick': openSellPick(el.dataset.id); break;
+    case 'cart-edit': openCartEdit(Number(el.dataset.idx)); break;
     case 'cart-step': {
       const idx = Number(el.dataset.idx);
       const item = state.cart[idx];

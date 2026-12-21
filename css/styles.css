@@ -290,7 +290,7 @@ html[data-theme="dark"] .error-box { background: #3d1a18; }
 .stepper .n { min-width: 34px; text-align: center; font-weight: 800; font-size: 16px; }
 
 /* ---------- Carrito / pago ---------- */
-.size-pick { display: flex; flex-wrap: wrap; gap: 9px; }
+.size-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .size-btn {
   min-width: 64px; padding: 11px 14px; border-radius: 14px; font-weight: 700; font-size: 15px;
   background: var(--bg); border: 1.5px solid var(--border);
@@ -343,3 +343,6 @@ html[data-theme="dark"] .change-result .amount { color: #e8a9ba; }
   padding: 14px 4px; font-size: 16px; font-weight: 600;
 }
 .list-row + .list-row { border-top: 1px solid var(--border); }
+
+.link-btn { color: var(--brand); font-weight: 700; font-size: 13px; padding: 4px 0 0; text-align: left; }
+html[data-theme="dark"] .link-btn { color: #e8a9ba; }
