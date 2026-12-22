@@ -43,7 +43,8 @@ const state = {
   garments: [], categories: [], sales: [], movements: [], expenses: [], loans: [],
   orders: [], expenseCategories: [], settings: null, returnTo: 'inicio',
   gastos: { kind: 'todos', categoryId: 'todas', month: monthKey() },
-  resumen: { period: 'mes' },
+  mercaderia: { tab: 'pendientes' },
+  resumen: { period: 'mes', balanceCost: false, balanceLoans: false },
   seller: localStorage.getItem('freehell-seller') || 'Axel',
   catalog: { q: '', cat: 'todas', size: '', onlyAvailable: false },
   sell: { q: '', cat: 'todas', size: '' },
@@ -1142,6 +1143,18 @@ function alertsHtml() {
         <div class="alert-actions"><button class="btn primary small-btn" data-action="loan-open" data-id="${loan.id}">Ver préstamo</button></div></div>`);
     }
   }
+  const trackDismissed = new Set(JSON.parse(localStorage.getItem('freehell-tracking-dismissed') || '[]'));
+  for (const o of state.orders) {
+    if (o.status !== 'pendiente') continue;
+    const est = trackingEstimate(o);
+    if (!est || est > todayKey() || trackDismissed.has(`${o.id}:${est}`)) continue;
+    alerts.push(`<div class="alert-card"><div class="grow"><b>Pedido por llegar</b>
+      <div class="small muted">El pedido a ${esc(o.supplier)} (${esc(o.carrier || 'envío')} ·
+      seguimiento ${esc(o.trackingNumber)}) cumplió 5 días hábiles el ${fmtDate(est)}:
+      puede haber llegado.</div></div>
+      <div class="alert-actions"><button class="btn primary small-btn" data-action="order-open" data-id="${o.id}">Ver pedido</button>
+      <button class="btn small-btn" data-action="tracking-dismiss" data-id="${o.id}" data-est="${est}">Entendido</button></div></div>`);
+  }
   const dismissed = new Set(JSON.parse(localStorage.getItem('freehell-gc-dismissed') || '[]'));
   const credits = state.movements.filter((m) =>
     m.refType === 'gocuotas-credit' && m.jar === 'mercadopago' && m.amount > 0
@@ -1154,113 +1167,202 @@ function alertsHtml() {
   return alerts.length ? `<div class="alerts">${alerts.join('')}</div>` : '';
 }
 
-/* ---------------- Mercadería ---------------- */
+/* ---------------- Mercadería (dos partes, 2026-12-22) ----------------
+   Parte 1: pedido pendiente por artículos/paquetes (categoría, unidades
+   6/12/otro, valor del paquete -> costo individual = valor ÷ unidades),
+   sin talles/colores/precio de venta/factura; stock todavía no entra.
+   Parte 2: recepción artículo por artículo (color/talle/foto por unidad,
+   precio sugerido costo ×2 editable), una tarjeta por modelo+color;
+   factura al final, antes de finalizar. Pedidos del formato anterior
+   (items con garmentId/sizes) siguen visibles y recibibles como antes. */
+const CARRIERS = ['Correo Argentino', 'Andreani', 'Otro'];
+const isNewOrder = (o) => o.format === 2
+  || (o.items || []).some((i) => i.packValue !== undefined || i.units !== undefined);
+const orderAmount = (o) => (o.amount !== undefined ? o.amount : (o.total || 0) - (o.shipping || 0));
+const itemDisplayName = (i) => (i.name || '').trim() || i.categoryName || catName(i.categoryId);
+const itemUnitCost = (i) => (i.unitCost !== undefined ? i.unitCost
+  : (i.units ? (i.packValue || 0) / i.units : 0));
+function orderUnits(o) {
+  if (isNewOrder(o)) return (o.items || []).reduce((a, i) => a + (Number(i.units) || 0), 0);
+  return (o.receivedItems || o.items || [])
+    .reduce((a, i) => a + (i.sizes || []).reduce((x, s) => x + (Number(s.qty) || 0), 0), 0);
+}
+function orderProgress(o) {
+  const items = o.items || [];
+  const done = items.filter((i) => i.received).length;
+  return { done, total: items.length };
+}
+/** Suma días hábiles (lun–vie) a una fecha YYYY-MM-DD. */
+function addBusinessDays(dateStr, n) {
+  const d = new Date(`${dateOnly(dateStr)}T12:00:00`);
+  let added = 0;
+  while (added < n) {
+    d.setDate(d.getDate() + 1);
+    if (d.getDay() !== 0 && d.getDay() !== 6) added += 1;
+  }
+  return todayKey(d);
+}
+const trackingEstimate = (o) => (o.trackingNumber && o.trackingLoadedAt
+  ? addBusinessDays(o.trackingLoadedAt, 5) : null);
+const finalItemsForget = (items) => (items || []).forEach((i) => forgetBlobUrl(`oi-${i.id}`));
+
 function viewMercaderia() {
   const month = monthKey();
   const inversionMes = state.orders.filter((o) => o.date.slice(0, 7) === month)
-    .reduce((a, o) => a + o.total, 0);
-  const pendientes = state.orders.filter((o) => o.status === 'pendiente').length;
+    .reduce((a, o) => a + (o.total || 0), 0);
+  const pendientes = state.orders.filter((o) => o.status === 'pendiente');
+  const recibidos = state.orders.filter((o) => o.status === 'recibido');
+  const tab = state.mercaderia.tab === 'recibidos' ? 'recibidos' : 'pendientes';
+  const list = tab === 'pendientes' ? pendientes : recibidos;
+  const tabBtn = (id, label, n) =>
+    `<button class="chip${tab === id ? ' active' : ''}" data-action="merc-tab" data-tab="${id}">${label} (${n})</button>`;
+  const card = (o) => {
+    const est = trackingEstimate(o);
+    const prog = isNewOrder(o) && o.status === 'pendiente' ? orderProgress(o) : null;
+    const sub = [
+      fmtDate(o.date), `${orderUnits(o)} prendas`,
+      `pagado desde ${jarLabel(o.jar)}`,
+      o.carrier ? o.carrier : '',
+      o.trackingNumber ? `seguimiento ${o.trackingNumber}` : '',
+      est && o.status === 'pendiente' ? `puede llegar el ${fmtDate(est)}` : '',
+      prog && prog.done ? `recepción ${prog.done} de ${prog.total} artículos` : '',
+      o.invoice ? 'con factura' : '',
+    ].filter(Boolean).join(' · ');
+    return `<button class="card wide order-card" data-action="order-open" data-id="${o.id}">
+      <span class="row"><span class="grow"><b>${esc(o.supplier)}</b>
+        <span class="small muted" style="display:block">${esc(sub)}</span></span>
+        <span style="text-align:right"><b>${money(o.total)}</b>
+        <span class="tag ${o.status === 'recibido' ? 'ok' : 'poco'}" style="display:inline-flex;margin-top:4px">${o.status === 'recibido' ? 'Recibido' : 'Pendiente'}</span></span></span>
+    </button>`;
+  };
   return `<main>
     <h1>Mercadería</h1>
+    ${alertsHtml()}
     <div class="cards-2" style="margin-top:0">
       <div class="card"><div class="label">${icon('box')}Inversión del mes</div>
         <div class="value">${money(inversionMes)}</div>
-        <div class="small muted">pedidos cargados este mes</div></div>
+        <div class="small muted">pedidos cargados este mes, con envío</div></div>
       <div class="card"><div class="label">${icon('receipt')}Pedidos pendientes</div>
-        <div class="value">${pendientes}</div>
+        <div class="value">${pendientes.length}</div>
         <div class="small muted">todavía no llegaron</div></div>
     </div>
     <button class="btn primary block" data-action="order-new" style="margin-top:14px">${icon('plus')}Cargar pedido</button>
-    <h2>Pedidos</h2>
-    <div class="garment-list">
-      ${state.orders.length ? state.orders.map((o) => {
-        const qty = (o.receivedItems || o.items || [])
-          .reduce((a, i) => a + (i.sizes || []).reduce((x, s) => x + (Number(s.qty) || 0), 0), 0);
-        return `<button class="card wide order-card" data-action="order-open" data-id="${o.id}">
-          <span class="row"><span class="grow"><b>${esc(o.supplier)}</b>
-            <span class="small muted" style="display:block">${fmtDate(o.date)} · ${qty} prendas · pagado desde ${esc(jarLabel(o.jar))}${o.invoice ? ' · con factura' : ''}</span></span>
-            <span style="text-align:right"><b>${money(o.total)}</b>
-            <span class="tag ${o.status === 'recibido' ? 'ok' : 'poco'}" style="display:inline-flex;margin-top:4px">${o.status === 'recibido' ? 'Recibido' : 'Pendiente'}</span></span></span>
-        </button>`;
-      }).join('') : `<div class="empty">Todavía no hay pedidos cargados.<br>
-        Tocá <b>+ Cargar pedido</b> cuando hagan una compra a un proveedor.</div>`}
+    <div class="chips" style="margin-top:8px">
+      ${tabBtn('pendientes', 'Pedidos pendientes', pendientes.length)}
+      ${tabBtn('recibidos', 'Pedidos recibidos', recibidos.length)}
+    </div>
+    <div class="garment-list" style="margin-top:2px">
+      ${list.length ? list.map(card).join('')
+        : `<div class="empty">${tab === 'pendientes'
+          ? 'No hay pedidos pendientes.<br>Tocá <b>+ Cargar pedido</b> cuando hagan una compra a un proveedor.'
+          : 'Todavía no hay pedidos recibidos en el historial.'}</div>`}
     </div>
   </main>`;
 }
 
-function openOrderForm() {
+/* ---- Parte 1: cargar / editar pedido pendiente ---- */
+function openOrderForm(existing = null) {
   const suppliers = [...new Set(state.orders.map((o) => o.supplier).filter(Boolean))].sort();
   const photos = new Map();
   let itemSeq = 0;
-  const sizeRow = (s = { size: '', qty: 1 }) => `<div class="size-row">
-      <input class="input" data-o-size placeholder="Talle (90, M…)" value="${esc(s.size)}">
-      <input class="input" data-o-qty type="number" min="0" step="1" inputmode="numeric" placeholder="Cant." value="${s.qty}">
-      <button type="button" class="mini-btn danger" data-o-remove-size aria-label="Quitar talle">${icon('trash')}</button>
-    </div>`;
-  const itemBlock = () => {
+  const qtyModeOf = (units) => (units === 6 ? '6' : units === 12 ? '12' : 'otro');
+  const itemBlock = (item = null) => {
     const uid = ++itemSeq;
-    return `<div class="order-item" data-uid="${uid}">
-      <div class="spread"><b>Prenda del pedido</b>
-        <button type="button" class="mini-btn danger" data-o-remove-item aria-label="Quitar prenda">${icon('trash')}</button></div>
-      <div class="field" style="margin-top:10px"><label>¿Ya existe en el catálogo?</label>
-        <select class="input" data-o-mode>
-          <option value="existing">Sí, elegir su tarjeta</option>
-          <option value="new">No, es una prenda nueva</option>
-        </select></div>
-      <div data-o-existing>
-        <div class="field"><label>Tarjeta del catálogo</label>
-          <select class="input" data-o-garment>
-            ${sortGarments(state.garments).map((g) =>
-              `<option value="${g.id}">${esc(g.name)} · ${esc(g.color)} (${esc(catName(g.categoryId))})</option>`).join('')}
-          </select></div>
+    const locked = !!item?.received;
+    if (locked) {
+      return `<div class="order-item" data-uid="${uid}" data-locked="${esc(item.id)}">
+        <div class="spread"><b>${esc(itemDisplayName(item))}</b>
+          <span class="tag ok">Ya recibido</span></div>
+        <p class="small muted" style="margin:8px 0 0">${esc(item.categoryName || catName(item.categoryId))}
+          · ${item.units} unidades · valor ${money(item.packValue)}
+          · costo individual ${money(itemUnitCost(item))}.<br>
+          Este artículo ya entró al Catálogo: no se edita desde el pedido.</p>
+      </div>`;
+    }
+    const units = item?.units || 6;
+    const mode = qtyModeOf(units);
+    const catId = item?.categoryId || '';
+    return `<div class="order-item" data-uid="${uid}" ${item ? `data-item-id="${esc(item.id)}"` : ''}>
+      <div class="spread"><b>Artículo del pedido</b>
+        <button type="button" class="mini-btn danger" data-o-remove-item aria-label="Quitar artículo">${icon('trash')}</button></div>
+      <div class="field" style="margin-top:10px"><label>Imagen (opcional)</label>
+        <input class="input" type="file" accept="image/*" data-o-photo>
+        ${item?.photo ? '<p class="small muted">Ya tiene imagen: subí otra solo si querés reemplazarla.</p>' : ''}</div>
+      <div class="field"><label>Categoría que ingresa</label>
+        <select class="input" data-o-category>
+          <option value="">Elegir categoría…</option>
+          ${state.categories.map((c) =>
+            `<option value="${c.id}"${c.id === catId ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}
+          <option value="__new">+ Agregar categoría nueva</option>
+        </select>
+        <input class="input" data-o-category-new placeholder="Nombre de la categoría nueva"
+          style="margin-top:8px" hidden></div>
+      <div class="grid-2">
+        <div class="field"><label>¿Cuántas unidades ingresan?</label>
+          <select class="input" data-o-qtymode>
+            <option value="6"${mode === '6' ? ' selected' : ''}>Media docena (6)</option>
+            <option value="12"${mode === '12' ? ' selected' : ''}>Una docena (12)</option>
+            <option value="otro"${mode === 'otro' ? ' selected' : ''}>Otro</option>
+          </select>
+          <input class="input" data-o-qtyother type="number" min="1" step="1" inputmode="numeric"
+            placeholder="Cantidad" value="${mode === 'otro' ? units : ''}"
+            style="margin-top:8px" ${mode === 'otro' ? '' : 'hidden'}></div>
+        <div class="field"><label>Nombre (opcional)</label>
+          <input class="input" data-o-name placeholder="Triangulito tul" value="${esc(item?.name || '')}"></div>
       </div>
-      <div data-o-new hidden>
-        <div class="grid-2">
-          <div class="field"><label>Nombre / modelo</label><input class="input" data-o-name placeholder="Conjunto Aurora"></div>
-          <div class="field"><label>Color</label><input class="input" data-o-color placeholder="negro"></div>
-        </div>
-        <div class="grid-2">
-          <div class="field"><label>Categoría</label>
-            <select class="input" data-o-category><option value="">sin categoría</option>
-              ${state.categories.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>
-          <div class="field"><label>Precio de venta</label><input class="input" data-o-price inputmode="numeric" placeholder="12000"></div>
-        </div>
-        <div class="field"><label>Foto (opcional)</label>
-          <input class="input" type="file" accept="image/*" data-o-photo></div>
-      </div>
-      <div class="field"><label>Costo unitario (de factura)</label>
-        <input class="input" data-o-cost inputmode="numeric" placeholder="6000"></div>
-      <div class="field"><label>Talles y cantidades pedidas</label>
-        <div data-o-sizes>${sizeRow()}</div>
-        <button type="button" class="btn small-btn" data-o-add-size>${icon('plus')}Agregar talle</button>
-      </div>
+      <div class="field"><label>Valor del artículo (total del paquete)</label>
+        <input class="input" data-o-pack inputmode="numeric" placeholder="50000"
+          value="${item?.packValue ?? ''}">
+        <p class="small muted" data-o-unitcost>Costo individual: —</p></div>
     </div>`;
   };
 
-  openSheet(`<h2>Cargar pedido</h2>
+  const o = existing;
+  openSheet(`<h2>${o ? 'Editar pedido pendiente' : 'Cargar pedido'}</h2>
     <div class="error-box" data-error hidden></div>
     <form id="order-form">
       <div class="field"><label>Proveedor</label>
-        <input class="input" name="supplier" list="suppliers" placeholder="Madizon" required>
+        <input class="input" name="supplier" list="suppliers" placeholder="Madizon"
+          value="${esc(o?.supplier || '')}" required>
         <datalist id="suppliers">${suppliers.map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
         <p class="small muted">Elegí uno ya usado o escribí uno nuevo.</p></div>
-      <div class="field"><label>Fecha del pedido</label>
-        <input class="input" type="date" name="date" value="${todayKey()}" required></div>
-      <div id="order-items">${itemBlock()}</div>
-      <button type="button" class="btn block" id="order-add-item">${icon('plus')}Agregar otra prenda</button>
-      <div class="grid-2" style="margin-top:14px">
-        <div class="field"><label>Envío del proveedor</label>
-          <input class="input" name="shipping" inputmode="numeric" placeholder="0">
-          <p class="small muted">Suma solo al total, no se reparte en el costo de cada prenda.</p></div>
-        <div class="field"><label>Se pagó desde</label>
-          <select class="input" name="jar">${jarOptions('mercadopago')}</select></div>
+      <div class="grid-2">
+        <div class="field"><label>Fecha del pedido</label>
+          <input class="input" type="date" name="date" value="${o ? dateOnly(o.date) : todayKey()}" required></div>
+        <div class="field"><label>Monto del pedido</label>
+          <input class="input" name="amount" inputmode="numeric" placeholder="200000"
+            value="${o ? orderAmount(o) : ''}" required>
+          <p class="small muted">Sin el envío. Al poner el monto definís de qué frasco se pagó, abajo.</p></div>
       </div>
-      <div class="field"><label>Factura</label>
-        <input class="input" type="file" name="invoice" accept="image/*,.pdf">
-        <p class="small muted">Queda guardada en el pedido y se puede descargar.</p></div>
-      <div class="total-line big"><span>Total del pedido</span><b id="order-total">$0</b></div>
-      <p class="small muted">El pedido queda <b>pendiente</b>: el stock entra recién cuando lo reciban
-      y definan los talles y colores que llegaron. Al proveedor se le paga todo ahora.</p>
+      <div class="grid-2">
+        <div class="field"><label>Valor del envío</label>
+          <input class="input" name="shipping" inputmode="numeric" placeholder="0"
+            value="${o?.shipping ?? ''}">
+          <p class="small muted">Suma solo al total, no se reparte en el costo de cada prenda.</p></div>
+        <div class="field"><label>Se pagó desde (frasco)</label>
+          <select class="input" name="jar">${jarOptions(o?.jar || 'mercadopago')}</select></div>
+      </div>
+      <div class="grid-2">
+        <div class="field"><label>Empresa de envío</label>
+          <select class="input" name="carrier">
+            ${CARRIERS.map((c) => `<option${(o?.carrier || 'Correo Argentino') === c ? ' selected' : ''}>${c}</option>`).join('')}
+          </select></div>
+        <div class="field"><label>Número de seguimiento (opcional)</label>
+          <input class="input" name="tracking" placeholder="Se puede cargar después"
+            value="${esc(o?.trackingNumber || '')}">
+          <p class="small muted">Muchas veces lo mandan luego: se puede agregar después desde el pedido.
+          Al cargarlo, a los 5 días hábiles la app avisa que puede haber llegado.</p></div>
+      </div>
+      <div id="order-items">${o ? o.items.map(itemBlock).join('') : itemBlock()}</div>
+      <button type="button" class="btn block" id="order-add-item">${icon('plus')}Agregar otro artículo</button>
+      <div class="error-box" data-mismatch hidden style="margin-top:14px"></div>
+      <label class="switch-row" data-mismatch-confirm hidden style="margin-bottom:14px">
+        <input type="checkbox" id="order-mismatch-ok" style="width:22px;height:22px">
+        Guardar igual aunque no cuadre</label>
+      <div class="total-line"><span>Suma de artículos</span><b id="order-items-total">$0</b></div>
+      <div class="total-line big"><span>Total a pagar (monto + envío)</span><b id="order-total">$0</b></div>
+      <p class="small muted">El pedido queda <b>pendiente</b>: todavía no se piden talles, colores,
+      precio de venta ni factura, y el stock no entra. Todo eso va al recibirlo.</p>
       <button class="btn primary block" type="submit">Guardar pedido pendiente</button>
       <button class="btn block" type="button" data-close style="margin-top:10px">Cancelar</button>
     </form>`, (sheet) => {
@@ -1268,48 +1370,73 @@ function openOrderForm() {
       const b = sheet.querySelector('[data-error]');
       b.hidden = false; b.textContent = msg; b.scrollIntoView({ behavior: 'smooth' });
     };
-    sheet.querySelector('[data-close]').onclick = closeSheet;
+    sheet.querySelector('[data-close]').onclick = () => (o ? openOrderDetail(o.id) : closeSheet());
 
     const readItems = () => $$('.order-item', sheet).map((block) => {
-      const mode = block.querySelector('[data-o-mode]').value;
-      const sizes = $$('.size-row', block).map((row) => ({
-        size: row.querySelector('[data-o-size]').value.trim(),
-        qty: Math.max(0, parseInt(row.querySelector('[data-o-qty]').value, 10) || 0),
-      })).filter((s) => s.size);
-      const base = { mode, cost: parseMoney(block.querySelector('[data-o-cost]').value), sizes,
-        uid: block.dataset.uid };
-      if (mode === 'existing') {
-        const g = state.garments.find((x) => x.id === block.querySelector('[data-o-garment]').value);
-        return { ...base, garment: g };
+      if (block.dataset.locked) {
+        const orig = o.items.find((i) => i.id === block.dataset.locked);
+        return { ...orig, locked: true };
       }
-      return { ...base,
+      const mode = block.querySelector('[data-o-qtymode]').value;
+      const units = mode === 'otro'
+        ? Math.max(0, parseInt(block.querySelector('[data-o-qtyother]').value, 10) || 0)
+        : Number(mode);
+      const packValue = parseMoney(block.querySelector('[data-o-pack]').value);
+      const catSel = block.querySelector('[data-o-category]').value;
+      const orig = block.dataset.itemId
+        ? o?.items.find((i) => i.id === block.dataset.itemId) : null;
+      return {
+        id: orig?.id || newId('oi'),
+        categoryId: catSel && catSel !== '__new' ? catSel : null,
+        categoryNew: catSel === '__new'
+          ? block.querySelector('[data-o-category-new]').value.trim() : '',
         name: block.querySelector('[data-o-name]').value.trim(),
-        color: block.querySelector('[data-o-color]').value.trim(),
-        categoryId: block.querySelector('[data-o-category]').value || null,
-        price: parseMoney(block.querySelector('[data-o-price]').value) };
+        units, packValue,
+        unitCost: units ? packValue / units : 0,
+        photo: photos.get(block.dataset.uid) || orig?.photo || null,
+        received: orig?.received || null,
+      };
     });
-    const updateTotal = () => {
-      const itemsTotal = readItems().reduce((a, i) =>
-        a + i.cost * i.sizes.reduce((x, s) => x + s.qty, 0), 0);
+    const updateTotals = () => {
+      const items = readItems();
+      $$('.order-item', sheet).forEach((block, idx) => {
+        const label = block.querySelector('[data-o-unitcost]');
+        if (!label) return;
+        const i = items[idx];
+        label.textContent = i.units && i.packValue
+          ? `Costo individual: ${money(i.packValue)} ÷ ${i.units} = ${money(i.unitCost)}`
+          : 'Costo individual: cargá cantidad y valor del paquete';
+      });
+      const itemsTotal = items.reduce((a, i) => a + (i.packValue || 0), 0);
+      const amount = parseMoney(sheet.querySelector('[name=amount]').value);
       const shipping = parseMoney(sheet.querySelector('[name=shipping]').value);
-      sheet.querySelector('#order-total').textContent = money(itemsTotal + shipping);
+      sheet.querySelector('#order-items-total').textContent = money(itemsTotal);
+      sheet.querySelector('#order-total').textContent = money(amount + shipping);
+      const mismatch = amount > 0 && Math.round(itemsTotal) !== Math.round(amount);
+      const box = sheet.querySelector('[data-mismatch]');
+      box.hidden = !mismatch;
+      sheet.querySelector('[data-mismatch-confirm]').hidden = !mismatch;
+      if (mismatch) {
+        box.textContent = `Ojo: los artículos suman ${money(itemsTotal)} y el monto del pedido es `
+          + `${money(amount)} (diferencia ${money(Math.abs(amount - itemsTotal))}). `
+          + 'Revisá los valores o marcá "Guardar igual aunque no cuadre".';
+      }
+      return { items, itemsTotal, amount, shipping, mismatch };
     };
     const bindBlock = (block) => {
-      const modeSel = block.querySelector('[data-o-mode]');
-      const syncMode = () => {
-        block.querySelector('[data-o-existing]').hidden = modeSel.value !== 'existing';
-        block.querySelector('[data-o-new]').hidden = modeSel.value !== 'new';
-        if (modeSel.value === 'existing' && !state.garments.length) modeSel.value = 'new';
-        block.querySelector('[data-o-existing]').hidden = modeSel.value !== 'existing';
-        block.querySelector('[data-o-new]').hidden = modeSel.value !== 'new';
+      if (block.dataset.locked) return;
+      const catSel = block.querySelector('[data-o-category]');
+      catSel.onchange = () => {
+        block.querySelector('[data-o-category-new]').hidden = catSel.value !== '__new';
       };
-      modeSel.onchange = syncMode; syncMode();
+      const qtyMode = block.querySelector('[data-o-qtymode]');
+      qtyMode.onchange = () => {
+        block.querySelector('[data-o-qtyother]').hidden = qtyMode.value !== 'otro';
+        updateTotals();
+      };
       block.querySelector('[data-o-remove-item]').onclick = () => {
-        if ($$('.order-item', sheet).length > 1) { block.remove(); updateTotal(); }
-      };
-      block.querySelector('[data-o-add-size]').onclick = () => {
-        block.querySelector('[data-o-sizes]').insertAdjacentHTML('beforeend', sizeRow());
-        bindSizes(block);
+        if ($$('.order-item', sheet).length > 1) { block.remove(); updateTotals(); }
+        else err('El pedido necesita al menos un artículo.');
       };
       const photoInput = block.querySelector('[data-o-photo]');
       photoInput.onchange = async () => {
@@ -1318,129 +1445,238 @@ function openOrderForm() {
         try { photos.set(block.dataset.uid, await compressPhoto(file)); }
         catch (e) { err(e.message); }
       };
-      bindSizes(block);
     };
-    const bindSizes = (block) => $$('[data-o-remove-size]', block).forEach((b) => {
-      b.onclick = () => {
-        if ($$('.size-row', block).length > 1) { b.closest('.size-row').remove(); updateTotal(); }
-      };
-    });
     $$('.order-item', sheet).forEach(bindBlock);
     sheet.querySelector('#order-add-item').onclick = () => {
       sheet.querySelector('#order-items').insertAdjacentHTML('beforeend', itemBlock());
       bindBlock(sheet.querySelector('.order-item:last-child'));
-      updateTotal();
+      updateTotals();
     };
-    sheet.addEventListener('input', updateTotal);
-    sheet.addEventListener('change', updateTotal);
-    updateTotal();
+    sheet.addEventListener('input', updateTotals);
+    sheet.addEventListener('change', updateTotals);
+    updateTotals();
 
     sheet.querySelector('#order-form').onsubmit = async (ev) => {
       ev.preventDefault();
       const fd = new FormData(ev.target);
       const supplier = String(fd.get('supplier')).trim();
       const date = String(fd.get('date'));
-      const shipping = parseMoney(fd.get('shipping'));
       const jar = String(fd.get('jar'));
-      const invoiceFile = ev.target.querySelector('[name=invoice]').files?.[0];
-      const items = readItems();
+      const carrier = String(fd.get('carrier'));
+      const trackingNumber = String(fd.get('tracking') || '').trim();
+      const { items, amount, shipping, mismatch } = updateTotals();
       if (!supplier) return err('Falta el proveedor.');
       if (!date) return err('Falta la fecha del pedido.');
-      if (!invoiceFile) return err('Subí la factura del pedido: siempre queda guardada.');
+      if (amount <= 0) return err('Cargá el monto del pedido.');
+      if (shipping < 0) return err('El envío no puede ser negativo.');
       for (const i of items) {
-        if (i.mode === 'existing' && !i.garment) return err('Elegí la tarjeta de una prenda existente, o marcala como nueva.');
-        if (i.mode === 'new' && (!i.name || !i.color)) return err('A una prenda nueva le falta nombre o color.');
-        if (i.mode === 'new' && i.price <= 0) return err(`Cargá el precio de venta de ${i.name || 'la prenda nueva'}.`);
-        if (i.cost < 0) return err('El costo no puede ser negativo.');
-        if (!i.sizes.length || i.sizes.every((s) => s.qty === 0))
-          return err('Cada prenda necesita al menos un talle con cantidad.');
-        const dup = i.sizes.map((s) => s.size).filter((s, x, a) => a.indexOf(s) !== x);
-        if (dup.length) return err(`El talle ${dup[0]} está repetido en una prenda.`);
+        if (i.locked) continue;
+        if (!i.categoryId && !i.categoryNew)
+          return err('Cada artículo necesita una categoría: elegí una o agregá una nueva.');
+        if (!i.units || i.units < 1)
+          return err('Cada artículo necesita cuántas unidades ingresan (media docena, una docena u otro número).');
+        if (i.packValue <= 0)
+          return err(`Cargá el valor del paquete de ${i.name || 'cada artículo'} para sacar el costo individual.`);
       }
-      const itemsTotal = items.reduce((a, i) => a + i.cost * i.sizes.reduce((x, s) => x + s.qty, 0), 0);
-      const total = itemsTotal + shipping;
-      if (total <= 0) return err('El total del pedido tiene que ser mayor a $0.');
-      const orderId = newId('o');
+      if (mismatch && !sheet.querySelector('#order-mismatch-ok').checked) {
+        return err('La suma de artículos no cuadra con el monto del pedido. '
+          + 'Corregila o marcá "Guardar igual aunque no cuadre".');
+      }
+      const total = amount + shipping;
+      const orderId = o?.id || newId('o');
       const orderDate = `${date}T12:00:00.000Z`;
+      const trackingChanged = trackingNumber !== (o?.trackingNumber || '');
+      let finalItemsCache = [];
       try {
-        await db.transaction('rw', db.garments, db.orders, db.jarMovements, async () => {
-          const orderItems = [];
+        await db.transaction('rw', db.categories, db.orders, db.jarMovements, async () => {
+          const finalItems = [];
           for (const i of items) {
-            if (i.mode === 'existing') {
-              orderItems.push({
-                garmentId: i.garment.id, name: i.garment.name, color: i.garment.color,
-                categoryId: i.garment.categoryId, price: i.garment.price,
-                cost: i.cost, sizes: i.sizes, createdNew: false,
-              });
-            } else {
-              const garment = {
-                id: newId('g'), name: i.name, color: i.color, categoryId: i.categoryId,
-                price: i.price, cost: i.cost,
-                sizes: i.sizes.map((s) => ({ size: s.size, qty: 0 })),
-                photo: photos.get(i.uid) || null, demo: false,
-                createdAt: orderDate, updatedAt: orderDate,
-              };
-              await db.garments.add(garment);
-              orderItems.push({
-                garmentId: garment.id, name: i.name, color: i.color,
-                categoryId: i.categoryId, price: i.price, cost: i.cost,
-                sizes: i.sizes, createdNew: true,
-              });
+            if (i.locked) { finalItems.push(i); continue; }
+            let categoryId = i.categoryId;
+            let categoryName = state.categories.find((c) => c.id === categoryId)?.name || '';
+            if (i.categoryNew) {
+              const found = (await db.categories.toArray())
+                .find((c) => c.name.trim().toLowerCase() === i.categoryNew.toLowerCase());
+              if (found) { categoryId = found.id; categoryName = found.name; }
+              else {
+                categoryId = newId('cat');
+                categoryName = i.categoryNew;
+                await db.categories.add({
+                  id: categoryId, name: categoryName,
+                  sort: state.categories.length + finalItems.length,
+                });
+              }
             }
+            finalItems.push({
+              id: i.id, categoryId, categoryName, name: i.name,
+              units: i.units, packValue: i.packValue, unitCost: i.unitCost,
+              photo: i.photo || null, received: i.received || null,
+            });
           }
-          await db.orders.add({
-            id: orderId, date: orderDate, supplier, items: orderItems,
-            shipping, total, jar, status: 'pendiente', paid: true,
-            invoice: invoiceFile, invoiceName: invoiceFile.name,
-            invoiceType: invoiceFile.type, demo: false,
-          });
+          finalItemsCache = finalItems;
+          const record = {
+            ...(o || {}),
+            id: orderId, format: 2, date: orderDate, supplier,
+            amount, shipping, total, jar, carrier,
+            trackingNumber: trackingNumber || null,
+            trackingLoadedAt: trackingNumber
+              ? (trackingChanged || !o?.trackingLoadedAt
+                ? new Date().toISOString() : o.trackingLoadedAt)
+              : null,
+            items: finalItems,
+            status: o?.status || 'pendiente', paid: true, demo: !!o?.demo,
+          };
+          await db.orders.put(record);
+          // Corregir el movimiento del frasco (alta o edición).
+          await db.jarMovements.where('refId').equals(orderId)
+            .filter((m) => m.refType === 'order').delete();
           for (const m of outflowMovements({
             jar, amount: total, reason: `Pedido a ${supplier}`,
-            refType: 'order', refId: orderId, date: orderDate,
+            refType: 'order', refId: orderId, date: orderDate, demo: !!o?.demo,
           })) await db.jarMovements.add(m);
         });
+        finalItemsForget(finalItemsCache);
         closeSheet(); await refresh();
-        toast(`Pedido a ${supplier} guardado como pendiente por ${money(total)}.`);
+        toast(o ? 'Pedido pendiente actualizado.'
+          : `Pedido a ${supplier} guardado como pendiente por ${money(total)}.`);
       } catch (e) { err(`No se pudo guardar el pedido: ${e.message}`); }
     };
   });
 }
 
+/* ---- Previsualización / detalle (nuevo y formato anterior) ---- */
+function receivedUnitsLabel(item) {
+  const groups = new Map();
+  for (const u of item.received?.units || []) {
+    const key = `${u.color}|${u.size}`;
+    groups.set(key, (groups.get(key) || 0) + 1);
+  }
+  return [...groups.entries()].map(([key, qty]) => {
+    const [color, size] = key.split('|');
+    return `${color} ${size}${qty > 1 ? ` ×${qty}` : ''}`;
+  }).join(' · ');
+}
+function orderItemsHtml(o) {
+  if (isNewOrder(o)) {
+    return (o.items || []).map((i) => {
+      const img = i.photo ? blobUrl(`oi-${i.id}`, i.photo) : null;
+      return `<div class="kv"><span class="row" style="align-items:flex-start">
+        ${img ? `<img src="${img}" alt="" style="width:44px;height:52px;border-radius:8px;object-fit:cover">` : ''}
+        <span><b>${esc(itemDisplayName(i))}</b>
+        ${i.received ? '<span class="tag ok">Recibido</span>' : ''}
+        <br><span class="small muted">${esc(i.categoryName || catName(i.categoryId))}
+        · ${i.units} unidades · valor paquete ${money(i.packValue)}
+        · costo individual ${money(itemUnitCost(i))}
+        ${i.received ? `<br>llegaron ${(i.received.units || []).length}: ${esc(receivedUnitsLabel(i))}
+          · precio de venta ${money(i.received.price)}` : ''}</span></span></span>
+        <b>${money(i.packValue)}</b></div>`;
+    }).join('');
+  }
+  const items = o.receivedItems || o.items || [];
+  return items.map((i) => `<div class="kv"><span><b>${esc(i.name)} · ${esc(i.color)}</b><br>
+      <span class="small muted">${esc((i.sizes || []).map((s) => s.qty > 1 ? `${s.size} ×${s.qty}` : s.size).join(' · '))}
+      · costo ${money(i.cost)}</span></span>
+      <b>${money(i.cost * (i.sizes || []).reduce((a, s) => a + s.qty, 0))}</b></div>`).join('');
+}
+
 function openOrderDetail(id) {
   const o = state.orders.find((x) => x.id === id);
   if (!o) return;
-  const items = o.receivedItems || o.items || [];
+  const est = trackingEstimate(o);
+  const prog = isNewOrder(o) ? orderProgress(o) : null;
+  const receptionStarted = prog && prog.done > 0;
   openSheet(`<h2>${esc(o.supplier)}</h2>
     <p class="muted" style="margin-top:-8px">${fmtDate(o.date)} ·
       <span class="tag ${o.status === 'recibido' ? 'ok' : 'poco'}">${o.status === 'recibido' ? 'Recibido' : 'Pendiente'}</span>
-      ${o.receivedDate ? ` · llegó el ${fmtDate(o.receivedDate)}` : ''}</p>
-    ${items.map((i) => `<div class="kv"><span><b>${esc(i.name)} · ${esc(i.color)}</b><br>
-      <span class="small muted">${esc((i.sizes || []).map((s) => s.qty > 1 ? `${s.size} ×${s.qty}` : s.size).join(' · '))}
-      · costo ${money(i.cost)}</span></span>
-      <b>${money(i.cost * (i.sizes || []).reduce((a, s) => a + s.qty, 0))}</b></div>`).join('')}
+      ${o.receivedDate ? ` · llegó el ${fmtDate(o.receivedDate)}` : ''}
+      ${prog && o.status === 'pendiente' ? ` · recepción ${prog.done} de ${prog.total} artículos` : ''}</p>
+    ${orderItemsHtml(o)}
+    <div class="kv"><span>Monto del pedido</span><b>${money(orderAmount(o))}</b></div>
     <div class="kv"><span>Envío del proveedor</span><b>${money(o.shipping || 0)}</b></div>
     <div class="kv"><span>Total pagado desde ${esc(jarLabel(o.jar))}</span><b>${money(o.total)}</b></div>
+    ${o.carrier ? `<div class="kv"><span>Empresa de envío</span><b>${esc(o.carrier)}</b></div>` : ''}
+    ${o.trackingNumber ? `<div class="kv"><span>Número de seguimiento</span><b>${esc(o.trackingNumber)}</b></div>
+      ${est && o.status === 'pendiente'
+        ? `<p class="small muted">Cargado el ${fmtDate(o.trackingLoadedAt)}: a los 5 días hábiles
+           (<b>${fmtDate(est)}</b>) la app avisa que el pedido puede haber llegado.</p>` : ''}`
+      : (o.status === 'pendiente'
+        ? '<p class="small muted">Todavía sin número de seguimiento: se puede cargar cuando lo manden.</p>' : '')}
     ${o.invoice ? `<button class="btn block" id="order-invoice" style="margin-top:14px">${icon('receipt')}Descargar factura</button>` : ''}
-    ${o.status === 'pendiente'
-      ? `<button class="btn primary block" id="order-receive" style="margin-top:10px">${icon('check')}Recibir pedido</button>
-         <button class="btn danger block" id="order-delete" style="margin-top:10px">Borrar pedido (error de carga)</button>`
-      : ''}
+    ${o.status === 'pendiente' ? `
+      <button class="btn primary block" id="order-receive" style="margin-top:10px">${icon('check')}${receptionStarted ? 'Continuar recepción' : 'Recibido'}</button>
+      ${isNewOrder(o) ? `<button class="btn block" id="order-edit" style="margin-top:10px">${icon('edit')}Editar pedido</button>` : ''}
+      <button class="btn block" id="order-tracking" style="margin-top:10px">${o.trackingNumber ? 'Editar número de seguimiento' : 'Cargar número de seguimiento'}</button>
+      ${receptionStarted
+        ? '<p class="small muted">La recepción ya empezó y parte del stock entró al Catálogo: este pedido ya no se borra desde acá.</p>'
+        : '<button class="btn danger block" id="order-delete" style="margin-top:10px">Borrar pedido (error de carga)</button>'}
+    ` : ''}
     <button class="btn block" data-close style="margin-top:10px">Cerrar</button>`, (sheet) => {
     sheet.querySelector('[data-close]').onclick = closeSheet;
     sheet.querySelector('#order-invoice')?.addEventListener('click', () => {
       download(o.invoiceName || `factura-${o.supplier}.pdf`, o.invoice);
     });
     sheet.querySelector('#order-receive')?.addEventListener('click', () => openReceiveOrder(o.id));
+    sheet.querySelector('#order-edit')?.addEventListener('click', () => openOrderForm(o));
+    sheet.querySelector('#order-tracking')?.addEventListener('click', () => openTrackingForm(o.id));
     sheet.querySelector('#order-delete')?.addEventListener('click', () => deletePendingOrder(o.id));
+  });
+}
+
+function openTrackingForm(id) {
+  const o = state.orders.find((x) => x.id === id);
+  if (!o) return;
+  openSheet(`<h2>Número de seguimiento</h2>
+    <p class="muted small">Pedido a ${esc(o.supplier)}. Al guardar el número, la app cuenta
+    5 días hábiles y avisa que el pedido puede haber llegado.</p>
+    <div class="error-box" data-error hidden></div>
+    <form id="tracking-form">
+      <div class="field"><label>Empresa de envío</label>
+        <select class="input" name="carrier">
+          ${CARRIERS.map((c) => `<option${(o.carrier || 'Correo Argentino') === c ? ' selected' : ''}>${c}</option>`).join('')}
+        </select></div>
+      <div class="field"><label>Número de seguimiento</label>
+        <input class="input" name="tracking" value="${esc(o.trackingNumber || '')}"
+          placeholder="Ej.: AB123456789AR"></div>
+      <button class="btn primary block" type="submit">Guardar seguimiento</button>
+      <button class="btn block" type="button" data-back style="margin-top:10px">Volver</button>
+    </form>`, (sheet) => {
+    sheet.querySelector('[data-back]').onclick = () => openOrderDetail(id);
+    sheet.querySelector('#tracking-form').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const fd = new FormData(ev.target);
+      const trackingNumber = String(fd.get('tracking') || '').trim();
+      const carrier = String(fd.get('carrier'));
+      try {
+        await db.orders.update(id, {
+          carrier,
+          trackingNumber: trackingNumber || null,
+          trackingLoadedAt: trackingNumber
+            ? (trackingNumber !== o.trackingNumber || !o.trackingLoadedAt
+              ? new Date().toISOString() : o.trackingLoadedAt)
+            : null,
+        });
+        await loadData();
+        const fresh = state.orders.find((x) => x.id === id);
+        const est = trackingEstimate(fresh);
+        openOrderDetail(id); render();
+        toast(trackingNumber
+          ? `Seguimiento guardado. Aviso a los 5 días hábiles: ${fmtDate(est)}.`
+          : 'Seguimiento borrado.');
+      } catch (e) { showError(e, 'No se pudo guardar el seguimiento'); }
+    };
   });
 }
 
 async function deletePendingOrder(id) {
   const o = state.orders.find((x) => x.id === id);
   if (!o) return;
+  if (isNewOrder(o) && orderProgress(o).done > 0) {
+    toast('La recepción ya empezó: este pedido no se borra para no descuadrar el stock.', { error: true });
+    return;
+  }
   openSheet(`<h2>¿Borrar este pedido pendiente?</h2>
     <p class="muted">Se devuelve ${money(o.total)} al frasco ${esc(jarLabel(o.jar))}
-    y se borra el pedido. Las prendas nuevas creadas para este pedido, si siguen sin stock, también se borran.</p>
+    y se borra el pedido.${isNewOrder(o) ? '' : ' Las prendas nuevas creadas para este pedido, si siguen sin stock, también se borran.'}</p>
     <button class="btn primary block" id="odel-yes">Sí, borrar pedido</button>
     <button class="btn block" id="odel-no" style="margin-top:10px">Cancelar</button>`, (sheet) => {
     sheet.querySelector('#odel-no').onclick = () => openOrderDetail(id);
@@ -1448,10 +1684,12 @@ async function deletePendingOrder(id) {
       try {
         await db.transaction('rw', db.orders, db.jarMovements, db.garments, async () => {
           await db.jarMovements.where('refId').equals(id).delete();
-          for (const i of o.items || []) {
-            if (!i.createdNew) continue;
-            const g = await db.garments.get(i.garmentId);
-            if (g && totalQty(g) === 0) await db.garments.delete(g.id);
+          if (!isNewOrder(o)) {
+            for (const i of o.items || []) {
+              if (!i.createdNew) continue;
+              const g = await db.garments.get(i.garmentId);
+              if (g && totalQty(g) === 0) await db.garments.delete(g.id);
+            }
           }
           await db.orders.delete(id);
         });
@@ -1462,7 +1700,251 @@ async function deletePendingOrder(id) {
   });
 }
 
+/* ---- Parte 2: recepción ---- */
 function openReceiveOrder(id) {
+  const o = state.orders.find((x) => x.id === id);
+  if (!o) return;
+  if (!isNewOrder(o)) return openReceiveLegacyOrder(id);
+  const prog = orderProgress(o);
+  const allDone = prog.done === prog.total;
+  openSheet(`<h2>Recibido · ${esc(o.supplier)}</h2>
+    <p class="muted small">Tocá un artículo y cargá las unidades que llegaron (color y talle).
+    Lo guardado queda en el Catálogo y podés salir y retomar cuando quieras:
+    van <b>${prog.done} de ${prog.total}</b> artículos.</p>
+    <div class="garment-list" style="margin-top:6px">
+      ${(o.items || []).map((i) => {
+        const img = i.photo ? blobUrl(`oi-${i.id}`, i.photo) : null;
+        return `<button class="card wide order-card" data-receive-item="${esc(i.id)}"
+            ${i.received ? 'disabled style="opacity:.75"' : ''}>
+          <span class="row">${img ? `<img src="${img}" alt="" style="width:44px;height:52px;border-radius:8px;object-fit:cover">` : ''}
+          <span class="grow"><b>${esc(itemDisplayName(i))}</b>
+            <span class="small muted" style="display:block">${esc(i.categoryName || catName(i.categoryId))}
+            · ${i.units} unidades · costo individual ${money(itemUnitCost(i))}
+            ${i.received ? `<br>llegaron ${(i.received.units || []).length}: ${esc(receivedUnitsLabel(i))}` : ''}</span></span>
+          <span class="tag ${i.received ? 'ok' : 'poco'}">${i.received ? 'Cargado' : 'Tocar para cargar'}</span></span>
+        </button>`;
+      }).join('')}
+    </div>
+    ${allDone ? `<button class="btn primary block" id="receive-finalize" style="margin-top:16px">
+        ${icon('check')}Cargar factura y finalizar pedido</button>`
+      : '<p class="small muted">Cuando estén todos los artículos, acá aparece la opción de cargar la factura y finalizar.</p>'}
+    <button class="btn block" data-back style="margin-top:10px">Salir y retomar después</button>`, (sheet) => {
+    sheet.querySelector('[data-back]').onclick = () => openOrderDetail(id);
+    $$('[data-receive-item]', sheet).forEach((b) => {
+      b.onclick = () => openReceiveArticle(id, b.dataset.receiveItem);
+    });
+    sheet.querySelector('#receive-finalize')?.addEventListener('click', () => openFinalizeOrder(id));
+  });
+}
+
+function openReceiveArticle(orderId, itemId) {
+  const o = state.orders.find((x) => x.id === orderId);
+  const item = o?.items.find((i) => i.id === itemId);
+  if (!o || !item || item.received) return;
+  const cost = itemUnitCost(item);
+  const suggested = Math.round(cost * 2);
+  const photos = new Map();
+  let unitSeq = 0;
+  const unitRow = () => {
+    const uid = ++unitSeq;
+    return `<div class="unit-row" data-uid="${uid}">
+      <div class="unit-head"><b data-unit-label>Unidad</b>
+        <button type="button" class="mini-btn danger" data-u-remove aria-label="Quitar unidad">${icon('trash')}</button></div>
+      <div class="grid-2">
+        <div class="field"><label>Color</label><input class="input" data-u-color placeholder="negro"></div>
+        <div class="field"><label>Talle</label><input class="input" data-u-size placeholder="85, M…"></div>
+      </div>
+      <div class="field"><label>Foto (opcional)</label>
+        <input class="input" type="file" accept="image/*" data-u-photo></div>
+    </div>`;
+  };
+  openSheet(`<h2>${esc(itemDisplayName(item))}</h2>
+    <p class="muted small">${esc(item.categoryName || catName(item.categoryId))}
+      · pedidas ${item.units} unidades · valor paquete ${money(item.packValue)}
+      · costo individual ${money(cost)}.</p>
+    <div class="error-box" data-error hidden></div>
+    <form id="receive-article-form">
+      <div class="field"><label>Nombre (se sigue usando o se puede cambiar)</label>
+        <input class="input" name="name" value="${esc(item.name || itemDisplayName(item))}"></div>
+      <div id="unit-rows">${Array.from({ length: item.units }, unitRow).join('')}</div>
+      <button type="button" class="btn block" id="unit-add">${icon('plus')}Agregar una unidad más</button>
+      <div class="error-box" data-count-warn hidden style="margin-top:14px"></div>
+      <label class="switch-row" data-count-confirm hidden style="margin-bottom:14px">
+        <input type="checkbox" id="count-ok" style="width:22px;height:22px">
+        Sí, guardar con esa cantidad</label>
+      <div class="card wide" style="margin-top:14px">
+        <div class="kv"><span>Precio de costo individual</span><b>${money(cost)}</b></div>
+        <div class="field" style="margin-top:10px"><label>Precio de venta (sugerido costo ×2, editable)</label>
+          <input class="input" name="price" inputmode="numeric" value="${suggested}">
+          <p class="small muted">Sugerido: ${money(cost)} × 2 = ${money(suggested)}.
+          Podés editarlo, por ejemplo 11900 o 12500.</p></div>
+      </div>
+      <button class="btn primary block" type="submit" style="margin-top:14px">
+        ${icon('check')}Guardar artículo en el Catálogo</button>
+      <button class="btn block" type="button" data-back style="margin-top:10px">Volver a los artículos</button>
+    </form>`, (sheet) => {
+    const err = (msg) => {
+      const b = sheet.querySelector('[data-error]');
+      b.hidden = false; b.textContent = msg; b.scrollIntoView({ behavior: 'smooth' });
+    };
+    sheet.querySelector('[data-back]').onclick = () => openReceiveOrder(orderId);
+    const renumber = () => {
+      $$('.unit-row', sheet).forEach((row, idx) => {
+        row.querySelector('[data-unit-label]').textContent = `Unidad ${idx + 1} de ${item.units}`;
+      });
+      const n = $$('.unit-row', sheet).length;
+      const warn = sheet.querySelector('[data-count-warn]');
+      const confirmRow = sheet.querySelector('[data-count-confirm]');
+      const diff = n !== item.units;
+      warn.hidden = !diff;
+      confirmRow.hidden = !diff;
+      if (diff) {
+        warn.textContent = n < item.units
+          ? `Ojo: se pidieron ${item.units} unidades y estás cargando ${n}. Si llegó menos, marcá la confirmación y guardá.`
+          : `Ojo: se pidieron ${item.units} unidades y estás cargando ${n}. Si llegó de más, marcá la confirmación y guardá.`;
+      }
+    };
+    const bindRow = (row) => {
+      row.querySelector('[data-u-remove]').onclick = () => {
+        if ($$('.unit-row', sheet).length > 1) { row.remove(); renumber(); }
+        else err('Tiene que quedar al menos una unidad. Si no llegó nada de este artículo, volvé y dejalo pendiente.');
+      };
+      const photoInput = row.querySelector('[data-u-photo]');
+      photoInput.onchange = async () => {
+        const file = photoInput.files?.[0];
+        if (!file) return;
+        try { photos.set(row.dataset.uid, await compressPhoto(file)); }
+        catch (e) { err(e.message); }
+      };
+    };
+    $$('.unit-row', sheet).forEach(bindRow);
+    sheet.querySelector('#unit-add').onclick = () => {
+      sheet.querySelector('#unit-rows').insertAdjacentHTML('beforeend', unitRow());
+      bindRow(sheet.querySelector('.unit-row:last-child'));
+      renumber();
+    };
+    renumber();
+
+    sheet.querySelector('#receive-article-form').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const name = String(new FormData(ev.target).get('name')).trim();
+      const price = parseMoney(new FormData(ev.target).get('price'));
+      const units = $$('.unit-row', sheet).map((row) => ({
+        color: row.querySelector('[data-u-color]').value.trim(),
+        size: row.querySelector('[data-u-size]').value.trim(),
+        photo: photos.get(row.dataset.uid) || null,
+      }));
+      if (!name) return err('Falta el nombre del artículo.');
+      if (units.some((u) => !u.color || !u.size))
+        return err('Cada unidad necesita color y talle.');
+      if (units.length !== item.units && !sheet.querySelector('#count-ok').checked)
+        return err(`Se pidieron ${item.units} unidades y cargaste ${units.length}. `
+          + 'Si es correcto, marcá "Sí, guardar con esa cantidad".');
+      if (price <= 0) return err('Cargá el precio de venta.');
+      try {
+        await db.transaction('rw', db.garments, db.orders, async () => {
+          const freshOrder = await db.orders.get(orderId);
+          const freshItem = freshOrder.items.find((i) => i.id === itemId);
+          if (!freshItem || freshItem.received)
+            throw new Error('Este artículo ya fue cargado.');
+          // Agrupar por color: una tarjeta por modelo+color con sus talles.
+          const byColor = new Map();
+          for (const u of units) {
+            const key = u.color.trim().toLowerCase();
+            if (!byColor.has(key)) byColor.set(key, { color: u.color.trim(), units: [] });
+            byColor.get(key).units.push(u);
+          }
+          const garmentIds = [];
+          for (const group of byColor.values()) {
+            const all = await db.garments.toArray();
+            let g = all.find((x) =>
+              x.name.trim().toLowerCase() === name.toLowerCase()
+              && x.color.trim().toLowerCase() === group.color.toLowerCase());
+            const colorPhoto = group.units.find((u) => u.photo)?.photo || null;
+            if (!g) {
+              g = {
+                id: newId('g'), name, color: group.color,
+                categoryId: freshItem.categoryId || null,
+                price, cost, sizes: [],
+                photo: colorPhoto || freshItem.photo || null,
+                demo: !!freshOrder.demo,
+                createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+              };
+            } else {
+              // Ya existe (con o sin stock): se suman los talles a su tarjeta.
+              g.name = name; g.color = group.color;
+              if (freshItem.categoryId) g.categoryId = freshItem.categoryId;
+              if (colorPhoto) g.photo = colorPhoto;
+              else if (!g.photo && freshItem.photo) g.photo = freshItem.photo;
+            }
+            g.price = price;
+            g.cost = cost; // último costo para todas las unidades
+            g.sizes = g.sizes || [];
+            for (const u of group.units) {
+              const row = g.sizes.find((x) => x.size === u.size);
+              if (row) row.qty += 1;
+              else g.sizes.push({ size: u.size, qty: 1 });
+            }
+            g.updatedAt = new Date().toISOString();
+            await db.garments.put(g);
+            garmentIds.push(g.id);
+            for (const u of group.units) u.garmentId = g.id;
+          }
+          freshItem.name = name;
+          freshItem.received = {
+            name, price, cost,
+            units: units.map((u) => ({
+              color: u.color, size: u.size, photo: u.photo || null, garmentId: u.garmentId,
+            })),
+            garmentIds, receivedAt: new Date().toISOString(),
+          };
+          await db.orders.put(freshOrder);
+        });
+        await loadData(); render();
+        openReceiveOrder(orderId);
+        toast(`${name} quedó cargado en el Catálogo, listo para vender.`);
+      } catch (e) { err(`No se pudo guardar el artículo: ${e.message}`); }
+    };
+  });
+}
+
+function openFinalizeOrder(id) {
+  const o = state.orders.find((x) => x.id === id);
+  if (!o) return;
+  openSheet(`<h2>Finalizar pedido de ${esc(o.supplier)}</h2>
+    <p class="muted small">Ya se cargaron todos los artículos al Catálogo.
+    Antes de finalizar, podés cargar la factura: queda guardada en el historial
+    y se puede descargar cuando haga falta.</p>
+    <div class="error-box" data-error hidden></div>
+    <form id="finalize-form">
+      <div class="field"><label>Factura (opcional)</label>
+        <input class="input" type="file" name="invoice" accept="image/*,.pdf">
+        ${o.invoice ? '<p class="small muted">Este pedido ya tiene factura: subí otra solo si querés reemplazarla.</p>' : ''}</div>
+      <button class="btn primary block" type="submit">${icon('check')}Finalizar y pasar a Pedidos recibidos</button>
+      <button class="btn block" type="button" data-back style="margin-top:10px">Volver</button>
+    </form>`, (sheet) => {
+    sheet.querySelector('[data-back]').onclick = () => openReceiveOrder(id);
+    sheet.querySelector('#finalize-form').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const invoiceFile = ev.target.querySelector('[name=invoice]').files?.[0];
+      try {
+        const patch = { status: 'recibido', receivedDate: new Date().toISOString() };
+        if (invoiceFile) {
+          patch.invoice = invoiceFile;
+          patch.invoiceName = invoiceFile.name;
+          patch.invoiceType = invoiceFile.type;
+        }
+        await db.orders.update(id, patch);
+        state.mercaderia.tab = 'recibidos';
+        closeSheet(); await refresh();
+        toast('Pedido finalizado: quedó en Pedidos recibidos.');
+      } catch (e) { showError(e, 'No se pudo finalizar el pedido'); }
+    };
+  });
+}
+
+/* Recepción de pedidos del formato anterior (sin cambios de comportamiento). */
+function openReceiveLegacyOrder(id) {
   const o = state.orders.find((x) => x.id === id);
   if (!o) return;
   const sizeRow = (s) => `<div class="size-row">
@@ -1567,6 +2049,7 @@ function openReceiveOrder(id) {
             receivedItems: finalItems,
           });
         });
+        state.mercaderia.tab = 'recibidos';
         closeSheet(); await refresh();
         toast('Pedido recibido: el stock ya entró al catálogo.');
       } catch (e) { err(`No se pudo recibir el pedido: ${e.message}`); }
@@ -2310,11 +2793,22 @@ function resumenData(period) {
     .reduce((a, e) => a + e.interest, 0);
   const resultado = ganancia - gastosResultado - envios - interes;
   const articles = sales.reduce((a, s) => a + (s.articles || 0), 0);
-  const inversionPeriodo = orders.reduce((a, o) => a + o.total, 0);
-  const inversionTotal = state.orders.reduce((a, o) => a + o.total, 0);
-  const gananciaAcumulada = state.sales.reduce((a, s) => a + s.netProfit, 0);
+  const inversionPeriodo = orders.reduce((a, o) => a + (o.total || 0), 0);
   const stockUnits = state.garments.reduce((a, g) => a + totalQty(g), 0);
   const stockValue = state.garments.reduce((a, g) => a + totalQty(g) * (g.cost || 0), 0);
+  // Balance del negocio (2026-12-22): invertido = todo el stock de hoy,
+  // a precio de catálogo o a costo según el botoncito; líquido = Mercado
+  // Pago + Efectivo + Go Cuotas por cobrar, aunque falte acreditar.
+  const bal = jarBalances();
+  const balance = {
+    stockCatalog: state.garments.reduce((a, g) => a + totalQty(g) * (g.price || 0), 0),
+    stockCost: stockValue,
+    mercadopago: bal.mercadopago || 0,
+    efectivo: bal.efectivo || 0,
+    gocuotas: bal.gocuotas || 0,
+    deudaPrestamos: state.loans.reduce((a, l) => a + loanRemaining(l), 0),
+  };
+  balance.liquido = balance.mercadopago + balance.efectivo + balance.gocuotas;
 
   // Gráfico: por día en semana/mes, por mes en 6 meses/año.
   const buckets = [];
@@ -2365,9 +2859,7 @@ function resumenData(period) {
     range, sales, totalVendido, costoVendido, ganancia, gastosNegocio,
     gastosResultado, cuotasPrestamos, gastosPorMes: businessExpensesByMonth(6), retiros,
     envios, interes, resultado, articles,
-    ticket: sales.length ? totalVendido / sales.length : 0,
-    inversionPeriodo, inversionTotal, gananciaAcumulada,
-    porRecuperar: Math.max(0, inversionTotal - gananciaAcumulada),
+    inversionPeriodo, balance,
     stockUnits, stockValue, buckets,
     rankings: {
       prendas: rank([...byGarment].map(([label, value]) => ({ label, value }))),
@@ -2378,6 +2870,35 @@ function resumenData(period) {
       }))),
     },
   };
+}
+
+function balanceCardHtml(d) {
+  const b = d.balance;
+  const atCost = state.resumen.balanceCost;
+  const deductLoans = state.resumen.balanceLoans;
+  const invertido = atCost ? b.stockCost : b.stockCatalog;
+  const total = invertido + b.liquido - (deductLoans ? b.deudaPrestamos : 0);
+  const toggle = (action, on, label) => `<button class="switch-row" data-action="${action}"
+      aria-pressed="${on}"><span class="switch${on ? ' on' : ''}"></span>${label}</button>`;
+  return `<div class="card wide balance-card">
+    <div class="label">${icon('wallet')}Balance del negocio · hoy</div>
+    <div class="jar-line"><span>Total invertido
+      <span class="small muted">(${d.stockUnits} prendas en stock, a ${atCost ? 'precio de costo' : 'precio de catálogo'})</span></span>
+      <b>${money(invertido)}</b></div>
+    <div class="jar-line"><span>Dinero líquido
+      <span class="small muted">(Mercado Pago ${money(b.mercadopago)} + Efectivo ${money(b.efectivo)}
+      + Go Cuotas por cobrar ${money(b.gocuotas)})</span></span>
+      <b>${money(b.liquido)}</b></div>
+    ${deductLoans ? `<div class="jar-line"><span>Deuda de préstamos</span>
+      <b>−${money(b.deudaPrestamos)}</b></div>` : ''}
+    <div class="total-line big"><span>Total</span><b>${money(total)}</b></div>
+    <div class="balance-toggles">
+      ${toggle('balance-cost', atCost, 'A precio de costo')}
+      ${toggle('balance-loans', deductLoans, 'Descontar préstamos')}
+    </div>
+    <p class="small muted" style="margin:8px 0 0">Sin el botoncito, el invertido se valúa a precio
+    de catálogo; activado, a precio de costo. El líquido suma Go Cuotas aunque todavía falte acreditar.</p>
+  </div>`;
 }
 
 function viewResumen() {
@@ -2410,10 +2931,10 @@ function viewResumen() {
       ${stat('Total vendido', money(d.totalVendido), `${d.sales.length} ventas · ${d.articles} artículos`)}
       ${stat('Ganancia neta de ventas', money(d.ganancia), 'precio − costo')}
       ${stat('Costo de lo vendido', money(d.costoVendido))}
-      ${stat('Ticket promedio', money(d.ticket))}
       ${stat('Gastos del negocio', money(d.gastosNegocio), `incluye cuotas de préstamos ${money(d.cuotasPrestamos)}`)}
       ${stat('Retiros personales', money(d.retiros))}
     </div>
+    ${balanceCardHtml(d)}
     <div class="card wide">
       <div class="label">Resultado del negocio · ${esc(d.range.label)}</div>
       <div class="value" style="color:${d.resultado >= 0 ? 'var(--ok)' : 'var(--danger)'}">${money(d.resultado)}</div>
@@ -2458,12 +2979,6 @@ function viewResumen() {
       ${stat('Inversión en mercadería', money(d.inversionPeriodo), `en ${d.range.label}, con envíos`)}
       ${stat('Valor del stock actual', money(d.stockValue), `${d.stockUnits} prendas a costo`)}
     </div>
-    <div class="card wide">
-      <div class="label">Inversión por recuperar</div>
-      <div class="value">${money(d.porRecuperar)}</div>
-      <div class="small muted">invertido total ${money(d.inversionTotal)} − ganancia neta acumulada ${money(d.gananciaAcumulada)}${d.porRecuperar === 0 && d.inversionTotal > 0 ? ' · inversión recuperada' : ''}</div>
-    </div>
-
     <h2>Rankings · ${esc(d.range.label)}</h2>
     <div class="garment-list">
       ${rankingHtml('Prendas más vendidas', d.rankings.prendas, 'art.')}
@@ -2504,6 +3019,20 @@ function viewResumen() {
   </main>`;
 }
 
+function balanceTextLines(d) {
+  const b = d.balance;
+  const atCost = state.resumen.balanceCost;
+  const deductLoans = state.resumen.balanceLoans;
+  const invertido = atCost ? b.stockCost : b.stockCatalog;
+  const total = invertido + b.liquido - (deductLoans ? b.deudaPrestamos : 0);
+  return [
+    `Balance del negocio: total invertido ${money(invertido)} (stock a ${atCost ? 'precio de costo' : 'precio de catálogo'})`
+      + ` + dinero líquido ${money(b.liquido)} (Mercado Pago ${money(b.mercadopago)}`
+      + ` + Efectivo ${money(b.efectivo)} + Go Cuotas por cobrar ${money(b.gocuotas)})`
+      + (deductLoans ? ` − deuda de préstamos ${money(b.deudaPrestamos)}` : '')
+      + ` = ${money(total)}`,
+  ];
+}
 function resumenText() {
   const d = resumenData(state.resumen.period);
   const bal = jarBalances();
@@ -2518,10 +3047,9 @@ function resumenText() {
     `Interés de préstamos: ${money(d.interes)}`,
     `Resultado del negocio: ${money(d.resultado)}`,
     `Retiros personales: ${money(d.retiros)}`,
-    `Ticket promedio: ${money(d.ticket)}`,
     `Inversión en mercadería del período: ${money(d.inversionPeriodo)}`,
-    `Valor del stock actual: ${money(d.stockValue)} (${d.stockUnits} prendas)`,
-    `Inversión por recuperar: ${money(d.porRecuperar)}`,
+    `Valor del stock actual a costo: ${money(d.stockValue)} (${d.stockUnits} prendas)`,
+    ...balanceTextLines(d),
     '',
     'Frascos hoy:',
     ...JARS.map((j) => `- ${j.label}: ${isPersonJar(j.id)
@@ -2592,18 +3120,39 @@ function openCalculator() {
 const ALL_TABLES = ['garments', 'categories', 'sales', 'jarMovements', 'settings',
   'orders', 'expenses', 'expenseCategories', 'loans'];
 
+/* Blobs anidados (foto del artículo, fotos por unidad, factura):
+   se codifican recursivamente para que el respaldo incluya todo. */
+async function encodeBlobs(value) {
+  if (value instanceof Blob) {
+    return { __blob: true, type: value.type, base64: await blobToBase64(value) };
+  }
+  if (Array.isArray(value)) {
+    const out = [];
+    for (const v of value) out.push(await encodeBlobs(v));
+    return out;
+  }
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) out[k] = await encodeBlobs(v);
+    return out;
+  }
+  return value;
+}
+function decodeBlobs(value) {
+  if (value?.__blob) return base64ToBlob(value.base64, value.type);
+  if (Array.isArray(value)) return value.map(decodeBlobs);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) out[k] = decodeBlobs(v);
+    return out;
+  }
+  return value;
+}
+
 async function exportBackup() {
-  const data = { app: 'freehell', version: 2, exportedAt: new Date().toISOString(), tables: {} };
+  const data = { app: 'freehell', version: 3, exportedAt: new Date().toISOString(), tables: {} };
   for (const t of ALL_TABLES) {
-    const rows = await db[t].toArray();
-    for (const row of rows) {
-      for (const field of ['photo', 'invoice']) {
-        if (row[field] instanceof Blob) {
-          row[field] = { __blob: true, type: row[field].type, base64: await blobToBase64(row[field]) };
-        }
-      }
-    }
-    data.tables[t] = rows;
+    data.tables[t] = await encodeBlobs(await db[t].toArray());
   }
   download(`freehell-respaldo-${todayKey()}.json`,
     new Blob([JSON.stringify(data)], { type: 'application/json' }));
@@ -2618,12 +3167,7 @@ async function importBackup(file) {
   await db.transaction('rw', ALL_TABLES.map((t) => db[t]), async () => {
     for (const t of ALL_TABLES) {
       await db[t].clear();
-      const rows = (data.tables[t] || []).map((row) => {
-        for (const field of ['photo', 'invoice']) {
-          if (row[field]?.__blob) row[field] = base64ToBlob(row[field].base64, row[field].type);
-        }
-        return row;
-      });
+      const rows = decodeBlobs(data.tables[t] || []);
       if (rows.length) await db[t].bulkAdd(rows);
     }
   });
@@ -2675,27 +3219,46 @@ async function loadDemo() {
 
   const demoInvoice = (supplier) => new Blob(
     [`Factura de prueba — ${supplier}\nDatos ficticios de FreeHell.`], { type: 'text/plain' });
+  // Pedidos en el formato nuevo (dos partes): uno recibido en el historial
+  // y uno pendiente con seguimiento cargado hace 2 días.
+  const demoUnits = (specs, garmentId) => specs.flatMap(([color, size, qty]) =>
+    Array.from({ length: qty }, () => ({ color, size, photo: null, garmentId })));
   const demoOrders = [
     {
-      id: newId('o'), date: iso(18), supplier: 'Madizon', status: 'recibido',
-      receivedDate: iso(15), shipping: 8000, total: 208000, jar: 'prestamos',
+      id: newId('o'), format: 2, date: iso(18), supplier: 'Madizon', status: 'recibido',
+      receivedDate: iso(15), amount: 200000, shipping: 8000, total: 208000,
+      jar: 'prestamos', carrier: 'Correo Argentino',
+      trackingNumber: 'DEMO123456AR', trackingLoadedAt: iso(17),
       paid: true, demo: true, invoice: demoInvoice('Madizon'),
       invoiceName: 'factura-madizon-demo.txt', invoiceType: 'text/plain',
-      items: [{ garmentId: g6.id, name: g6.name, color: g6.color, categoryId: g6.categoryId,
-        price: 20000, cost: 10000, createdNew: false,
-        sizes: [{ size: '90', qty: 10 }, { size: '95', qty: 10 }] }],
+      items: [
+        { id: newId('oi'), categoryId: cat('armados'), categoryName: 'armados',
+          name: 'Conjunto Brisa', units: 12, packValue: 120000, unitCost: 10000, photo: null,
+          received: { name: 'Conjunto Brisa', price: 20000, cost: 10000,
+            units: demoUnits([['celeste', '90', 6], ['celeste', '95', 6]], g6.id),
+            garmentIds: [g6.id], receivedAt: iso(15) } },
+        { id: newId('oi'), categoryId: cat('triangulitos'), categoryName: 'triangulitos',
+          name: 'Triangulito Sol', units: 12, packValue: 80000, unitCost: 80000 / 12, photo: null,
+          received: { name: 'Triangulito Sol', price: 12000, cost: 80000 / 12,
+            units: demoUnits([['rojo', '85', 4], ['rojo', '90', 4], ['negro', '90', 4]], null),
+            garmentIds: [], receivedAt: iso(15) } },
+      ],
     },
     {
-      id: newId('o'), date: iso(2), supplier: 'Luna Íntima', status: 'pendiente',
-      shipping: 3000, total: 49000, jar: 'efectivo',
-      paid: true, demo: true, invoice: demoInvoice('Luna Íntima'),
-      invoiceName: 'factura-luna-intima-demo.txt', invoiceType: 'text/plain',
-      items: [{ garmentId: g3.id, name: g3.name, color: g3.color, categoryId: g3.categoryId,
-        price: 22000, cost: 11500, createdNew: false,
-        sizes: [{ size: 'M', qty: 2 }, { size: 'L', qty: 2 }] }],
+      id: newId('o'), format: 2, date: iso(2), supplier: 'Luna Íntima', status: 'pendiente',
+      amount: 46000, shipping: 3000, total: 49000, jar: 'efectivo',
+      carrier: 'Andreani', trackingNumber: 'DEMO789AR', trackingLoadedAt: iso(2),
+      paid: true, demo: true, invoice: null,
+      items: [
+        { id: newId('oi'), categoryId: cat('pijamas'), categoryName: 'pijamas',
+          name: 'Pijama Luna', units: 6, packValue: 30000, unitCost: 5000,
+          photo: null, received: null },
+        { id: newId('oi'), categoryId: cat('bombis'), categoryName: 'bombis',
+          name: '', units: 12, packValue: 16000, unitCost: 16000 / 12,
+          photo: null, received: null },
+      ],
     },
   ];
-  demoOrders[0].receivedItems = demoOrders[0].items;
 
   const monoDate = new Date(now.getFullYear(), now.getMonth(), Math.min(15, now.getDate()), 12);
   const demoExpenses = [
@@ -2977,6 +3540,16 @@ async function handleAction(action, el) {
     case 'go-frascos': state.returnTo = state.view === 'resumen' ? 'resumen' : 'inicio'; go('frascos'); break;
     case 'calculator': openCalculator(); break;
     case 'order-new': openOrderForm(); break;
+    case 'merc-tab': state.mercaderia.tab = el.dataset.tab; render(); break;
+    case 'balance-cost': state.resumen.balanceCost = !state.resumen.balanceCost; render(); break;
+    case 'balance-loans': state.resumen.balanceLoans = !state.resumen.balanceLoans; render(); break;
+    case 'tracking-dismiss': {
+      const dismissed = new Set(JSON.parse(localStorage.getItem('freehell-tracking-dismissed') || '[]'));
+      dismissed.add(`${el.dataset.id}:${el.dataset.est}`);
+      localStorage.setItem('freehell-tracking-dismissed', JSON.stringify([...dismissed]));
+      render();
+      break;
+    }
     case 'order-open': openOrderDetail(el.dataset.id); break;
     case 'expense-new': openExpenseForm(); break;
     case 'expense-edit': openExpenseForm(state.expenses.find((e) => e.id === el.dataset.id)); break;

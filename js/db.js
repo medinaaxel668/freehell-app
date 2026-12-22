@@ -34,8 +34,13 @@ db.version(1).stores({
   // Clave/valor: comisiones, saldos iniciales de frascos, marca del círculo…
   settings: 'key',
   // ---- Mercadería, gastos y préstamos ----
-  // Pedidos a proveedores: supplier, items, shipping, total, status
-  // (pendiente/recibido), invoice Blob, jar, date. Sin "quién lo cargó".
+  // Pedidos a proveedores (formato 2, dos partes): supplier, date, amount,
+  // shipping, total, jar, carrier, trackingNumber/trackingLoadedAt,
+  // items [{categoryId, name?, units, packValue, unitCost, photo Blob,
+  // received {name, price, units[{color,size,photo,garmentId}]}}],
+  // status (pendiente/recibido), invoice Blob al finalizar.
+  // Pedidos del formato anterior (items con garmentId/sizes) siguen
+  // legibles. Sin "quién lo cargó".
   orders: 'id, date, status, supplier',
   // Gastos: amount, categoryId, kind (negocio/personal), jar, date, note
   expenses: 'id, date, kind, categoryId',

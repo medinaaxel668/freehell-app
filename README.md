@@ -1,4 +1,4 @@
-# FreeHell — app web (fase 2)
+# FreeHell — app web (fase 2 + mercadería en dos partes)
 
 App web instalable (PWA) para FreeHell: stock, ventas y balance.
 Vanilla HTML/CSS/JS + Dexie (IndexedDB), igual que trading-journal.
@@ -19,11 +19,23 @@ Vanilla HTML/CSS/JS + Dexie (IndexedDB), igual que trading-journal.
   MP débito 14%, MP crédito 16%, Naranja X 12%, editables), mini calculadora
   de vuelto al tocar Efectivo, descuento de stock, movimientos de frasco y
   deshacer venta.
-- **Mercadería**: pedidos a proveedores (existentes o nuevos), prendas del
-  catálogo o nuevas creadas ahí, envío que suma solo al total, factura
-  guardada y descargable, pedido pendiente hasta recibirlo (al recibir se
-  definen talles/colores reales y recién ahí entra el stock; el último costo
-  queda para todas las unidades). Sin "quién lo cargó".
+- **Mercadería en dos partes**, con apartados **Pedidos pendientes** y
+  **Pedidos recibidos** (historial). Parte 1: cargar el pedido pendiente con
+  proveedor, fecha, monto, envío (suma solo al total), empresa (Correo
+  Argentino/Andreani/otro), número de seguimiento opcional (se puede cargar
+  después; a los 5 días hábiles avisa que puede haber llegado), frasco de
+  pago y artículos por paquete: imagen opcional, categoría (elegir o agregar),
+  unidades media docena/docena/otro, nombre opcional y valor del paquete, del
+  que sale el costo individual (valor ÷ unidades, por artículo). Sin talles,
+  colores, precio de venta ni factura todavía, y el stock no entra.
+  Parte 2: tocar el pendiente → **Recibido** → artículo por artículo se cargan
+  las unidades que llegaron (color, talle, foto opcional), con precio de venta
+  sugerido costo ×2 editable; queda en el Catálogo una tarjeta por
+  modelo+color con sus talles (si la tarjeta ya existe, se suman los talles y
+  el último costo queda para todas las unidades). Se puede salir y retomar.
+  Al final, antes de finalizar, se puede cargar la factura (guardada y
+  descargable) y el pedido pasa a Pedidos recibidos. Sin "quién lo cargó".
+  Los pedidos cargados con el formato anterior siguen visibles en el historial.
 - **Gastos**: negocio vs personales/retiros, categorías administrables,
   filtros, editar/borrar corrige el frasco, aviso de monotributo desde el 15
   hasta marcarlo pagado.
@@ -35,8 +47,12 @@ Vanilla HTML/CSS/JS + Dexie (IndexedDB), igual que trading-journal.
   FreeHell le debe) con movimientos manuales y saldar; historial por frasco y
   transferencias entre frascos.
 - **Resumen**: semana/mes/6 meses/año, resultado del negocio (resta gastos,
-  envíos e interés de préstamos), inversión por recuperar, valor del stock,
-  gráfico ventas/ganancia, rankings y exportar/compartir el resumen.
+  envíos e interés de préstamos), **balance del negocio** (total invertido =
+  todo el stock de hoy, con botoncito a precio de costo o de catálogo; dinero
+  líquido = Mercado Pago + Efectivo + Go Cuotas por cobrar; total con
+  botoncito para descontar o no la deuda de préstamos), valor del stock,
+  gráfico ventas/ganancia, gráfico mensual de gastos, rankings y
+  exportar/compartir el resumen.
 - **Calculadora** de comisiones y **Exportar**: respaldo JSON completo
   descargable e importable, saldos iniciales de frascos y datos de prueba
   cargables/borrables sin tocar los reales.
