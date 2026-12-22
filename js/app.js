@@ -42,7 +42,7 @@ const state = {
   view: 'inicio',
   garments: [], categories: [], sales: [], movements: [], expenses: [], loans: [],
   orders: [], expenseCategories: [], settings: null, returnTo: 'inicio',
-  gastos: { kind: 'todos', categoryId: 'todas' },
+  gastos: { kind: 'todos', categoryId: 'todas', month: monthKey() },
   resumen: { period: 'mes' },
   seller: localStorage.getItem('freehell-seller') || 'Axel',
   catalog: { q: '', cat: 'todas', size: '', onlyAvailable: false },
@@ -190,8 +190,10 @@ function viewInicio() {
   const bal = jarBalances();
   const disponibles = state.garments.filter((g) => totalQty(g) > 0).length;
   const sinStock = state.garments.length - disponibles;
-  const gastosMes = state.expenses
-    .filter((e) => e.date.slice(0, 7) === monthKey())
+  const gastosMesList = allExpenses().filter((e) => e.date.slice(0, 7) === monthKey());
+  const gastosMes = gastosMesList.filter((e) => e.kind === 'negocio')
+    .reduce((a, e) => a + e.amount, 0);
+  const retirosMes = gastosMesList.filter((e) => e.kind === 'personal')
     .reduce((a, e) => a + e.amount, 0);
   const deudaPrestamos = state.loans.reduce(
     (a, l) => a + Math.max(0, (l.installments - (l.paidCount || 0)) * l.installmentValue), 0);
@@ -236,7 +238,7 @@ function viewInicio() {
       <button class="card" data-action="go-gastos">
         <div class="label">${icon('receipt')}Gastos del mes</div>
         <div class="value">${money(gastosMes)}</div>
-        <div class="small muted">negocio y retiros · tocá para ver</div></button>
+        <div class="small muted">negocio incl. cuotas de préstamos · retiros ${money(retirosMes)}</div></button>
       <button class="card" data-action="go-prestamos">
         <div class="label">${icon('hand')}Préstamos</div>
         <div class="value">${money(deudaPrestamos)}</div>
@@ -1046,6 +1048,68 @@ function monotributoPending() {
   return !paid;
 }
 function loanDueDate(loan, idx) { return addMonths(loan.firstDue, idx); }
+
+/* Cuotas pagadas como gastos derivados (opción A, 2026-12-22).
+   No se guardan como registros aparte: se calculan desde el préstamo, así
+   marcar/deshacer/borrar una cuota se refleja solo en Gastos, sin duplicar
+   y sin ensuciar el backup. La cuota completa suma como gasto-caja del
+   negocio; para el resultado solo cuenta el interés (ver resumenData). */
+function loanInterestPerInstallment(loan, n) {
+  const totalInterest = Math.max(0, loan.installments * loan.installmentValue - loan.borrowed);
+  if (!totalInterest || !loan.installments) return 0;
+  // Redondeo acumulativo: la suma de cuotas da exactamente el interés total.
+  return Math.round(totalInterest * n / loan.installments)
+    - Math.round(totalInterest * (n - 1) / loan.installments);
+}
+function loanExpenseEntries() {
+  const out = [];
+  for (const loan of state.loans) {
+    const paid = Math.min(loan.paidCount || 0, loan.installments || 0);
+    for (let n = 1; n <= paid; n++) {
+      const record = (loan.paidInstallments || []).find((x) => x.n === n);
+      const historical = !record || record.historical || !record.jar;
+      const date = record?.date || loanDueDate(loan, n - 1);
+      const interest = loanInterestPerInstallment(loan, n);
+      out.push({
+        id: `loan-exp-${loan.id}-${n}`, source: 'loan', loanId: loan.id,
+        installment: n, amount: loan.installmentValue,
+        categoryId: 'prestamos-auto', categoryName: 'Préstamos', kind: 'negocio',
+        date: `${dateOnly(date)}T12:00:00.000Z`, jar: record?.jar || null,
+        note: `${loan.tag} · cuota ${n} de ${loan.installments}`,
+        interest, capital: loan.installmentValue - interest,
+        historical, demo: !!loan.demo,
+      });
+    }
+  }
+  return out;
+}
+function allExpenses() {
+  return [...state.expenses, ...loanExpenseEntries()]
+    .sort((a, b) => b.date.localeCompare(a.date));
+}
+function shiftMonthKey(key, delta) {
+  const [y, m] = key.split('-').map(Number);
+  const d = new Date(y, m - 1 + delta, 1);
+  return monthKey(d);
+}
+function monthLabel(key) {
+  const [y, m] = key.split('-').map(Number);
+  const label = new Date(y, m - 1, 1)
+    .toLocaleDateString('es-AR', { month: 'long', year: 'numeric' });
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+function businessExpensesByMonth(monthsBack = 6) {
+  const all = allExpenses().filter((e) => e.kind === 'negocio');
+  return Array.from({ length: monthsBack }, (_, i) => {
+    const key = shiftMonthKey(monthKey(), i - (monthsBack - 1));
+    const list = all.filter((e) => e.date.slice(0, 7) === key);
+    return {
+      key, label: monthLabel(key).split(' ')[0].slice(0, 3),
+      total: list.reduce((a, e) => a + e.amount, 0),
+      cuotas: list.filter((e) => e.source === 'loan').reduce((a, e) => a + e.amount, 0),
+    };
+  });
+}
 function loanRemaining(loan) {
   return Math.max(0, loan.installments - (loan.paidCount || 0)) * loan.installmentValue;
 }
@@ -1513,23 +1577,93 @@ function openReceiveOrder(id) {
 /* ---------------- Gastos ---------------- */
 function viewGastos() {
   const f = state.gastos;
-  const monthExpenses = state.expenses.filter((e) => e.date.slice(0, 7) === monthKey());
-  const negocio = monthExpenses.filter((e) => e.kind === 'negocio').reduce((a, e) => a + e.amount, 0);
-  const personales = monthExpenses.filter((e) => e.kind === 'personal').reduce((a, e) => a + e.amount, 0);
-  const list = state.expenses.filter((e) =>
+  if (!f.month) f.month = monthKey();
+  const all = allExpenses();
+  const monthExpenses = all.filter((e) => e.date.slice(0, 7) === f.month);
+  const negocioList = monthExpenses.filter((e) => e.kind === 'negocio');
+  const negocio = negocioList.reduce((a, e) => a + e.amount, 0);
+  const personales = monthExpenses.filter((e) => e.kind === 'personal')
+    .reduce((a, e) => a + e.amount, 0);
+  const cuotasMes = negocioList.filter((e) => e.source === 'loan')
+    .reduce((a, e) => a + e.amount, 0);
+  // Intereses de préstamos: del mes elegido y acumulado hasta fin de ese mes.
+  const loanEntries = all.filter((e) => e.source === 'loan');
+  const interesMes = loanEntries.filter((e) => e.date.slice(0, 7) === f.month)
+    .reduce((a, e) => a + e.interest, 0);
+  const interesAcumulado = loanEntries.filter((e) => e.date.slice(0, 7) <= f.month)
+    .reduce((a, e) => a + e.interest, 0);
+  const list = monthExpenses.filter((e) =>
     (f.kind === 'todos' || e.kind === f.kind)
     && (f.categoryId === 'todas' || e.categoryId === f.categoryId));
   const kindChip = (id, label) =>
     `<button class="chip${f.kind === id ? ' active' : ''}" data-action="gastos-kind" data-kind="${id}">${label}</button>`;
+
+  // Gráfico del mes por categoría (solo negocio, incluidas cuotas).
+  const byCat = new Map();
+  for (const e of negocioList) {
+    const name = e.categoryName || 'Gasto';
+    byCat.set(name, (byCat.get(name) || 0) + e.amount);
+  }
+  const catRows = [...byCat].map(([name, total]) => ({ name, total }))
+    .sort((a, b) => b.total - a.total);
+  const maxCat = Math.max(1, ...catRows.map((r) => r.total));
+
+  const rowHtml = (e) => {
+    if (e.source === 'loan') {
+      return `<div class="sale-line">
+          <div class="grow"><b>Préstamos</b> · ${money(e.amount)}
+            <div class="small muted">${fmtDate(e.date)} · negocio · ${esc(e.note)}
+            · capital ${money(e.capital)} + interés ${money(e.interest)}
+            · ${e.jar ? `salió de ${esc(jarLabel(e.jar))}` : 'cuota anterior a la carga: frasco no registrado'}
+            · automático</div></div>
+          <button class="mini-btn" data-action="loan-open" data-id="${e.loanId}" aria-label="Ver préstamo">${icon('hand')}</button>
+        </div>`;
+    }
+    return `<div class="sale-line">
+          <div class="grow"><b>${esc(e.categoryName || 'Gasto')}</b> · ${money(e.amount)}
+            <div class="small muted">${fmtDate(e.date)} · ${e.kind === 'negocio' ? 'negocio' : 'personal / retiro'} · salió de ${esc(jarLabel(e.jar))}${e.note ? ` · ${esc(e.note)}` : ''}</div></div>
+          <button class="mini-btn" data-action="expense-edit" data-id="${e.id}" aria-label="Editar gasto">${icon('edit')}</button>
+          <button class="mini-btn danger" data-action="expense-delete" data-id="${e.id}" aria-label="Borrar gasto">${icon('trash')}</button>
+        </div>`;
+  };
+
   return `<main>
-    ${subHeader('Gastos', 'Negocio resta del resultado; personales son retiros.')}
+    ${subHeader('Gastos', 'La cuota completa de préstamos suma acá; en el resultado solo resta el interés.')}
     ${alertsHtml()}
+    <div class="month-nav">
+      <button class="icon-btn" data-action="gastos-month" data-delta="-1" aria-label="Mes anterior">‹</button>
+      <div class="grow" style="text-align:center"><b>${monthLabel(f.month)}</b>
+        ${f.month !== monthKey() ? '<div><button class="link-btn" data-action="gastos-month-today">volver a este mes</button></div>' : ''}</div>
+      <button class="icon-btn" data-action="gastos-month" data-delta="1" aria-label="Mes siguiente"
+        ${f.month >= monthKey() ? 'disabled' : ''}>›</button>
+    </div>
     <div class="cards-2">
-      <div class="card"><div class="label">${icon('receipt')}Negocio este mes</div>
-        <div class="value">${money(negocio)}</div></div>
+      <div class="card"><div class="label">${icon('receipt')}Negocio en el mes</div>
+        <div class="value">${money(negocio)}</div>
+        <div class="small muted">incluye cuotas de préstamos ${money(cuotasMes)}</div></div>
       <div class="card"><div class="label">${icon('wallet')}Personales / retiros</div>
         <div class="value">${money(personales)}</div></div>
     </div>
+    <div class="card wide">
+      <div class="label">${icon('hand')}Intereses de préstamos</div>
+      <div class="value">${money(interesMes)}</div>
+      <div class="small muted">interés gastado en ${monthLabel(f.month).toLowerCase()}
+        · acumulado hasta este mes <b>${money(interesAcumulado)}</b>
+        · solo informativo, no suma de nuevo al total</div>
+    </div>
+
+    <h2>Gastos del negocio por categoría</h2>
+    <div class="card">
+      ${catRows.length ? catRows.map((r) => `<div class="cat-bar-row">
+          <span class="cat-bar-name">${esc(r.name)}</span>
+          <span class="cat-bar-track"><span class="cat-bar-fill${r.name === 'Préstamos' ? ' prestamos' : ''}"
+            style="width:${Math.max(2, (r.total / maxCat) * 100)}%"></span></span>
+          <b class="cat-bar-amount">${money(r.total)}</b>
+        </div>`).join('')
+        : '<div class="empty">Sin gastos del negocio en este mes.</div>'}
+      ${catRows.length ? `<div class="total-line" style="margin-top:8px"><span>Total negocio del mes</span><b>${money(negocio)}</b></div>` : ''}
+    </div>
+
     <div class="row" style="margin-top:14px">
       <button class="btn primary grow" data-action="expense-new">${icon('plus')}Nuevo gasto</button>
       <button class="btn" data-action="expense-categories">Categorías</button>
@@ -1537,17 +1671,14 @@ function viewGastos() {
     <div class="chips">${kindChip('todos', 'Todos')}${kindChip('negocio', 'Negocio')}${kindChip('personal', 'Personales')}</div>
     <select class="select" data-action-change="gastos-cat" aria-label="Filtrar por categoría">
       <option value="todas">Todas las categorías</option>
+      <option value="prestamos-auto"${f.categoryId === 'prestamos-auto' ? ' selected' : ''}>Préstamos (cuotas, automático)</option>
       ${state.expenseCategories.map((c) =>
         `<option value="${c.id}"${f.categoryId === c.id ? ' selected' : ''}>${esc(c.name)} (${c.kind})</option>`).join('')}
     </select>
-    <div class="card" style="margin-top:14px">
-      ${list.length ? list.map((e) => `<div class="sale-line">
-          <div class="grow"><b>${esc(e.categoryName || 'Gasto')}</b> · ${money(e.amount)}
-            <div class="small muted">${fmtDate(e.date)} · ${e.kind === 'negocio' ? 'negocio' : 'personal / retiro'} · salió de ${esc(jarLabel(e.jar))}${e.note ? ` · ${esc(e.note)}` : ''}</div></div>
-          <button class="mini-btn" data-action="expense-edit" data-id="${e.id}" aria-label="Editar gasto">${icon('edit')}</button>
-          <button class="mini-btn danger" data-action="expense-delete" data-id="${e.id}" aria-label="Borrar gasto">${icon('trash')}</button>
-        </div>`).join('')
-        : '<div class="empty">No hay gastos con esos filtros.</div>'}
+    <h2>Detalle de ${monthLabel(f.month).toLowerCase()}</h2>
+    <div class="card">
+      ${list.length ? list.map(rowHtml).join('')
+        : '<div class="empty">No hay gastos con esos filtros en este mes.</div>'}
     </div>
   </main>`;
 }
@@ -2159,27 +2290,25 @@ const inPeriod = (iso, range) => {
 function resumenData(period) {
   const range = periodRange(period);
   const sales = state.sales.filter((s) => inPeriod(s.date, range));
-  const expenses = state.expenses.filter((e) => inPeriod(e.date, range));
+  const expenses = allExpenses().filter((e) => inPeriod(e.date, range));
   const orders = state.orders.filter((o) => inPeriod(o.date, range));
   const totalVendido = sales.reduce((a, s) => a + s.total, 0);
   const costoVendido = sales.reduce((a, s) =>
     a + s.items.reduce((x, i) => x + i.cost * i.qty, 0), 0);
   const ganancia = sales.reduce((a, s) => a + s.netProfit, 0);
+  // Gasto-caja del negocio: incluye la cuota completa de préstamos.
   const gastosNegocio = expenses.filter((e) => e.kind === 'negocio')
     .reduce((a, e) => a + e.amount, 0);
+  const cuotasPrestamos = expenses.filter((e) => e.source === 'loan')
+    .reduce((a, e) => a + e.amount, 0);
+  // Para el resultado: gastos sin cuotas; del préstamo solo resta el interés.
+  const gastosResultado = gastosNegocio - cuotasPrestamos;
   const retiros = expenses.filter((e) => e.kind === 'personal')
     .reduce((a, e) => a + e.amount, 0);
   const envios = orders.reduce((a, o) => a + (o.shipping || 0), 0);
-  let interes = 0;
-  for (const loan of state.loans) {
-    const totalInterest = Math.max(0, loan.installments * loan.installmentValue - loan.borrowed);
-    if (!totalInterest || !loan.installments) continue;
-    const perInstallment = totalInterest / loan.installments;
-    for (let i = 0; i < loan.installments; i++) {
-      if (inPeriod(`${loanDueDate(loan, i)}T12:00:00`, range)) interes += perInstallment;
-    }
-  }
-  const resultado = ganancia - gastosNegocio - envios - interes;
+  const interes = expenses.filter((e) => e.source === 'loan')
+    .reduce((a, e) => a + e.interest, 0);
+  const resultado = ganancia - gastosResultado - envios - interes;
   const articles = sales.reduce((a, s) => a + (s.articles || 0), 0);
   const inversionPeriodo = orders.reduce((a, o) => a + o.total, 0);
   const inversionTotal = state.orders.reduce((a, o) => a + o.total, 0);
@@ -2233,7 +2362,8 @@ function resumenData(period) {
     }
   }
   return {
-    range, sales, totalVendido, costoVendido, ganancia, gastosNegocio, retiros,
+    range, sales, totalVendido, costoVendido, ganancia, gastosNegocio,
+    gastosResultado, cuotasPrestamos, gastosPorMes: businessExpensesByMonth(6), retiros,
     envios, interes, resultado, articles,
     ticket: sales.length ? totalVendido / sales.length : 0,
     inversionPeriodo, inversionTotal, gananciaAcumulada,
@@ -2261,6 +2391,7 @@ function viewResumen() {
     <div class="value" style="font-size:21px">${value}</div>
     ${sub ? `<div class="small muted">${sub}</div>` : ''}</div>`;
   const maxBar = Math.max(1, ...d.buckets.flatMap((b) => [b.ventas, Math.max(0, b.ganancia)]));
+  const maxGastosMes = Math.max(1, ...d.gastosPorMes.map((m) => m.total));
   const rankingHtml = (title, rows, unit) => `<div class="card">
       <div class="label" style="margin-bottom:6px">${title}</div>
       ${rows.length ? rows.map((r, i) => `<div class="jar-line">
@@ -2280,14 +2411,16 @@ function viewResumen() {
       ${stat('Ganancia neta de ventas', money(d.ganancia), 'precio − costo')}
       ${stat('Costo de lo vendido', money(d.costoVendido))}
       ${stat('Ticket promedio', money(d.ticket))}
-      ${stat('Gastos del negocio', money(d.gastosNegocio))}
+      ${stat('Gastos del negocio', money(d.gastosNegocio), `incluye cuotas de préstamos ${money(d.cuotasPrestamos)}`)}
       ${stat('Retiros personales', money(d.retiros))}
     </div>
     <div class="card wide">
       <div class="label">Resultado del negocio · ${esc(d.range.label)}</div>
       <div class="value" style="color:${d.resultado >= 0 ? 'var(--ok)' : 'var(--danger)'}">${money(d.resultado)}</div>
-      <div class="small muted">ganancia neta ${money(d.ganancia)} − gastos negocio ${money(d.gastosNegocio)}
-        − envíos de proveedor ${money(d.envios)} − interés de préstamos ${money(d.interes)}</div>
+      <div class="small muted">ganancia neta ${money(d.ganancia)} − gastos negocio sin cuotas ${money(d.gastosResultado)}
+        − envíos de proveedor ${money(d.envios)} − interés de préstamos ${money(d.interes)}
+        <br>Las cuotas completas (${money(d.cuotasPrestamos)}) ya están en Gastos como plata que salió;
+        acá no se restan enteras para no contar dos veces: del préstamo solo resta el interés.</div>
     </div>
 
     <h2>Ventas y ganancia</h2>
@@ -2302,6 +2435,22 @@ function viewResumen() {
             </div><span class="chart-label">${esc(b.label)}</span>
           </div>`).join('')}
       </div>
+    </div>
+
+    <h2>Gastos del negocio por mes</h2>
+    <div class="card">
+      <div class="chart-legend"><span><i class="dot gastos"></i>Gastos del negocio (con cuotas)</span></div>
+      <div class="chart monthly-expenses">
+        ${d.gastosPorMes.map((m) => `<button class="chart-col chart-col-btn" data-action="resumen-gastos-mes" data-month="${m.key}"
+            title="${monthLabel(m.key)}: gastos ${money(m.total)}${m.cuotas ? `, cuotas ${money(m.cuotas)}` : ''}. Tocá para ver el detalle.">
+            <span class="chart-amount">${m.total ? money(m.total) : ''}</span>
+            <span class="chart-bars"><span class="bar gastos"
+              style="height:${Math.max(2, (m.total / maxGastosMes) * 100)}%"></span></span>
+            <span class="chart-label">${esc(m.label)}</span>
+          </button>`).join('')}
+      </div>
+      <p class="small muted" style="margin:8px 0 0">Últimos 6 meses, sin gastos personales.
+        Tocá un mes para ver el detalle en Gastos.</p>
     </div>
 
     <h2>Inversión y stock</h2>
@@ -2363,7 +2512,8 @@ function resumenText() {
     `Total vendido: ${money(d.totalVendido)} (${d.sales.length} ventas · ${d.articles} artículos)`,
     `Costo de lo vendido: ${money(d.costoVendido)}`,
     `Ganancia neta de ventas: ${money(d.ganancia)}`,
-    `Gastos del negocio: ${money(d.gastosNegocio)}`,
+    `Gastos del negocio (con cuotas de préstamos): ${money(d.gastosNegocio)}`,
+    `Cuotas de préstamos pagadas: ${money(d.cuotasPrestamos)} (en el resultado solo resta el interés)`, 
     `Envíos de proveedor: ${money(d.envios)}`,
     `Interés de préstamos: ${money(d.interes)}`,
     `Resultado del negocio: ${money(d.resultado)}`,
@@ -2554,6 +2704,10 @@ async function loadDemo() {
     { name: 'monotributo', amount: 35000, jar: 'mercadopago', date: monoDate.toISOString(), note: '' },
     { name: 'comida', amount: 15000, jar: 'efectivo', date: iso(1), note: '' },
     { name: 'gastos Mel', amount: 10000, jar: 'mercadopago', date: iso(3), note: 'demo: suma deuda de Mel' },
+    { name: 'bolsas', amount: 9000, jar: 'mercadopago', date: `${addMonths(todayKey(), -1)}T12:00:00.000Z`, note: 'demo mes anterior' },
+    { name: 'monotributo', amount: 35000, jar: 'mercadopago', date: `${addMonths(todayKey(), -1)}T12:00:00.000Z`, note: '' },
+    { name: 'stickers', amount: 6000, jar: 'efectivo', date: `${addMonths(todayKey(), -2)}T12:00:00.000Z`, note: 'demo hace dos meses' },
+    { name: 'perchas', amount: 18000, jar: 'efectivo', date: `${addMonths(todayKey(), -2)}T12:00:00.000Z`, note: '' },
   ].map((e) => {
     const c = ecat(e.name);
     return {
@@ -2829,6 +2983,17 @@ async function handleAction(action, el) {
     case 'expense-delete': deleteExpense(el.dataset.id); break;
     case 'expense-categories': openExpenseCategories(); break;
     case 'gastos-kind': state.gastos.kind = el.dataset.kind; render(); break;
+    case 'gastos-month':
+      state.gastos.month = shiftMonthKey(state.gastos.month || monthKey(), Number(el.dataset.delta));
+      if (state.gastos.month > monthKey()) state.gastos.month = monthKey();
+      render(); break;
+    case 'gastos-month-today': state.gastos.month = monthKey(); render(); break;
+    case 'resumen-gastos-mes':
+      state.gastos.month = el.dataset.month;
+      state.gastos.kind = 'negocio';
+      state.gastos.categoryId = 'todas';
+      state.returnTo = 'resumen';
+      go('gastos'); break;
     case 'loan-new': openLoanForm(); break;
     case 'loan-open': openLoanDetail(el.dataset.id); break;
     case 'jar-open': openJarDetail(el.dataset.id); break;

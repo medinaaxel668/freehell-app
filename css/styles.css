@@ -375,3 +375,17 @@ html[data-theme="dark"] .link-btn { color: #e8a9ba; }
 .chart .bar { width:7px; border-radius:4px 4px 0 0; min-height:2px; }
 .chart .bar.ventas { background:var(--brand); } .chart .bar.ganancia { background:#e75480; }
 .chart-label { font-size:10px; color:var(--muted); margin-top:5px; white-space:nowrap; }
+
+.month-nav { display:flex; align-items:center; gap:10px; margin:14px 0 2px; }
+.month-nav .icon-btn:disabled { opacity:.35; }
+.cat-bar-row { display:grid; grid-template-columns:104px 1fr auto; gap:10px; align-items:center; padding:6px 0; }
+.cat-bar-name { font-size:14px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cat-bar-track { height:14px; border-radius:999px; background:var(--surface-2); overflow:hidden; }
+.cat-bar-fill { display:block; height:100%; border-radius:999px; background:var(--brand); }
+.cat-bar-fill.prestamos { background:#e75480; }
+.cat-bar-amount { font-size:14px; white-space:nowrap; }
+.dot.gastos { background:#e75480; }
+.chart .bar.gastos { background:#e75480; width:22px; }
+.chart-col-btn { background:none; border:0; padding:0; cursor:pointer; color:inherit; font:inherit; }
+.chart-amount { font-size:10px; font-weight:700; color:var(--muted); white-space:nowrap; min-height:13px; }
+.monthly-expenses { height:170px; }
