@@ -3,9 +3,9 @@
 // SINCRONIZACIÓN: base Dexie Cloud separada de FreeHell (no es la del
 // trading-journal). Todos los datos de negocio viven en un único realm
 // compartido entre Axel y Mel, ambos con permisos completos (manage '*').
-// Ver la sección de sincronización en js/app.js para el flujo de primer
-// inicio de sesión, creación del realm, migración de datos locales e
-// invitación.
+// Ver la sección de sincronización en js/app.js: el realm activo solo se
+// habilita después de verificar membresía aceptada contra el servidor; no
+// se hereda entre cuentas que usan el mismo navegador.
 //
 // IMPORTANTE (lección trading-journal): imports de esm.sh SIEMPRE pineados
 // con versión exacta, y Dexie + addon deben resolver una sola copia.
@@ -78,10 +78,11 @@ db.cloud.configure({
 });
 
 /* ---------------- Realm activo y hooks de creación ---------------- */
-// El realm activo se espeja en localStorage para que los hooks (síncronos)
-// puedan estampar realmId en cada fila nueva sin depender de cada pantalla,
-// también sin conexión y apenas se reabre la app.
+// El realm activo se espeja en localStorage SOLO como pista para los hooks
+// síncronos. Nunca alcanza para habilitar la app: js/app.js lo limpia al
+// cambiar de cuenta y vuelve a verificar membresía aceptada en cada login.
 let activeRealmId = null;
+let activeSyncUserId = null;
 try { activeRealmId = localStorage.getItem('freehell-realm-id') || null; } catch { /* sin storage */ }
 
 export function getActiveRealmId() { return activeRealmId; }
@@ -92,22 +93,31 @@ export function setActiveRealmId(realmId) {
     else localStorage.removeItem('freehell-realm-id');
   } catch { /* sin storage: queda en memoria */ }
 }
+export function getActiveSyncUserId() { return activeSyncUserId; }
+export function setActiveSyncUserId(userId) {
+  activeSyncUserId = userId || null;
+}
 
-// Toda fila de negocio nueva nace en el realm compartido. Se pide
-// owner:null (sin dueño individual); si el addon lo reemplaza por el
-// creador, la membresía con manage '*' igual deja que Axel y Mel
-// editen/borren lo cargado por el otro.
+// Toda fila de negocio nueva nace en el realm compartido verificado y con
+// dueño = quien la creó. No se usa owner:null: el addon lo reemplaza en
+// add/put, pero en modify/update puede viajar como cambio reservado y
+// hacer que el servidor revierta toda la transacción. Con manage '*',
+// Axel y Mel igual pueden editar/borrar lo cargado por el otro.
 for (const tableName of [...BUSINESS_TABLES, 'sharedSettings']) {
   db[tableName].hook('creating', (primKey, obj) => {
     if (!activeRealmId || obj.demo) return;
     if (!obj.realmId) obj.realmId = activeRealmId;
-    if (obj.owner === undefined) obj.owner = null;
+    if ((obj.owner === undefined || obj.owner === null) && activeSyncUserId) {
+      obj.owner = activeSyncUserId;
+    }
   });
   db[tableName].hook('updating', (modifications) => {
     if (!activeRealmId) return;
     const patch = {};
+    // put() de una prenda editada puede venir sin realmId: se conserva el
+    // realm verificado en vez de dejar que caiga al realm privado.
     if (modifications.realmId === undefined) patch.realmId = activeRealmId;
-    if (modifications.owner === undefined) patch.owner = null;
+    if (modifications.owner === null && activeSyncUserId) patch.owner = activeSyncUserId;
     return patch;
   });
 }
@@ -165,8 +175,11 @@ function mergeSettings(stored) {
 }
 
 /** Ajustes efectivos: compartidos si ya existen; si no, los locales viejos. */
-export async function getSettings() {
-  const shared = await db.sharedSettings.toArray();
+export async function getSettings(realmId = activeRealmId) {
+  const allShared = await db.sharedSettings.toArray();
+  const shared = realmId
+    ? allShared.filter((r) => r.realmId === realmId)
+    : allShared;
   if (shared.length) {
     return mergeSettings(Object.fromEntries(shared.map((r) => [r.key, r.value])));
   }
@@ -177,7 +190,8 @@ export async function getSettings() {
 export async function saveSetting(key, value) {
   if (activeRealmId) {
     await db.sharedSettings.put({
-      id: `setting_${key}`, key, value, realmId: activeRealmId, owner: null,
+      id: `setting_${key}`, key, value, realmId: activeRealmId,
+      ...(activeSyncUserId ? { owner: activeSyncUserId } : {}),
     });
   } else {
     await db.settings.put({ key, value });
@@ -185,10 +199,11 @@ export async function saveSetting(key, value) {
 }
 
 /** Filas de ajustes compartidos a partir de valores (para migración/siembra). */
-export function sharedSettingRows(values, realmId) {
+export function sharedSettingRows(values, realmId, owner = activeSyncUserId) {
   const merged = mergeSettings(values || {});
   return Object.entries(merged).map(([key, value]) => ({
-    id: `setting_${key}`, key, value, realmId, owner: null,
+    id: `setting_${key}`, key, value, realmId,
+    ...(owner ? { owner } : {}),
   }));
 }
 
@@ -219,23 +234,33 @@ export async function seedIfEmpty() {
 }
 
 /** Siembra categorías/ajustes dentro del realm si todavía no existen. */
-export async function seedSharedIfEmpty(realmId) {
-  // Completar por id determinista: si ya bajaron de la nube no se duplican,
-  // y si faltan algunas (datos viejos parciales) se agregan en el realm.
-  const catIds = new Set(await db.categories.toCollection().primaryKeys());
+export async function seedSharedIfEmpty(realmId, owner = activeSyncUserId) {
+  // Completar por id determinista dentro de ESTE realm. Si el id existe en
+  // otro realm local, js/app.js decide si moverlo; acá no se pisa nada.
+  const own = owner ? { owner } : {};
+  const cats = await db.categories.toArray();
+  const catIds = new Set(cats.filter((c) => c.realmId === realmId).map((c) => c.id));
+  const existingCatIds = new Set(cats.map((c) => c.id));
   const missingCats = INITIAL_CATEGORIES
-    .map((name, i) => ({ id: `cat_${i}`, name, sort: i, realmId, owner: null }))
-    .filter((c) => !catIds.has(c.id));
+    .map((name, i) => ({ id: `cat_${i}`, name, sort: i, realmId, ...own }))
+    .filter((c) => !catIds.has(c.id) && !existingCatIds.has(c.id));
   if (missingCats.length) await db.categories.bulkAdd(missingCats);
-  const ecatIds = new Set(await db.expenseCategories.toCollection().primaryKeys());
+
+  const ecats = await db.expenseCategories.toArray();
+  const ecatIds = new Set(ecats.filter((c) => c.realmId === realmId).map((c) => c.id));
+  const existingEcatIds = new Set(ecats.map((c) => c.id));
   const missingEcats = INITIAL_EXPENSE_CATEGORIES
-    .map((c, i) => ({ id: `ecat_${i}`, ...c, realmId, owner: null }))
-    .filter((c) => !ecatIds.has(c.id));
+    .map((c, i) => ({ id: `ecat_${i}`, ...c, realmId, ...own }))
+    .filter((c) => !ecatIds.has(c.id) && !existingEcatIds.has(c.id));
   if (missingEcats.length) await db.expenseCategories.bulkAdd(missingEcats);
-  if ((await db.sharedSettings.count()) === 0) {
+
+  const shared = await db.sharedSettings.toArray();
+  if (!shared.some((r) => r.realmId === realmId)) {
     const old = await db.settings.toArray();
     const values = Object.fromEntries(old.map((r) => [r.key, r.value]));
-    await db.sharedSettings.bulkAdd(sharedSettingRows(values, realmId));
+    const rows = sharedSettingRows(values, realmId, owner)
+      .filter((r) => !shared.some((x) => x.id === r.id));
+    if (rows.length) await db.sharedSettings.bulkAdd(rows);
   }
 }
 

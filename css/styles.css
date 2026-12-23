@@ -399,7 +399,7 @@ html[data-theme="dark"] .link-btn { color: #e8a9ba; }
 .unit-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; }
 [hidden] { display: none !important; }
 
-/* ---------- Sincronización (2026-12-22) ---------- */
+/* ---------- Sincronización (fix 2026-12-23) ---------- */
 .sync-chip {
   display: inline-flex; gap: 7px; align-items: center;
   background: var(--surface); border: 1px solid var(--border);
@@ -420,3 +420,13 @@ html[data-theme="dark"] .gate-brand { color: #e8a9ba; }
 .gate-card { margin-top: 0; }
 .gate-card .btn { margin-top: 12px; }
 .gate-card .btn:first-of-type { margin-top: 0; }
+
+.kv { gap: 16px; }
+.kv b { text-align: right; overflow-wrap: anywhere; }
+.error-box { overflow-wrap: anywhere; }
+.gate-card .card.wide { margin-bottom: 12px; }
+@media (max-width: 430px) {
+  .alert-card { align-items: stretch; flex-direction: column; }
+  .alert-actions { flex-direction: row; flex-wrap: wrap; }
+  .alert-actions .btn { flex: 1 1 auto; }
+}

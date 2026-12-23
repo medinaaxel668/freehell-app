@@ -60,27 +60,33 @@ Vanilla HTML/CSS/JS + Dexie (IndexedDB), igual que trading-journal.
 - **Sincronización Axel/Mel (Dexie Cloud)**: base separada de FreeHell
   (`ztyv035s2.dexie.cloud`, no tocar las bases del trading-journal) y un
   único espacio compartido (realm) con acceso completo para ambos
-  (`manage '*'`). Cada uno entra con su email y un código que llega por
-  correo (sin contraseña); el nombre Axel/Mel queda asociado a la sesión en
-  cada celular para registrar quién cargó cada venta. Fotos y facturas
-  sincronizan como blobs. Sin conexión la app sigue funcionando y sincroniza
-  al volver internet; el estado se ve en Inicio y en **Cuenta y
-  sincronización** (menú FreeHell), desde donde también se invita a Mel por
-  email y se cierra sesión. Sin sesión la app queda bloqueada en la pantalla
-  de acceso: nada local se mezcla con la nube por error.
+  (`manage '*'`). Axel entra con su email personal y es el dueño; Mel entra
+  con el email invitado y acepta la invitación. Nadie puede cargar por tener
+  un realm guardado en el navegador: la app verifica membresía aceptada
+  contra el servidor antes de habilitarse, no hereda cuenta/espacio al
+  cambiar de usuario y Mel sin invitación queda esperando. Si el espacio o
+  la membresía de Axel quedaron mal formados, se autoreparan por etapas
+  confirmando cada paso con la nube. Fotos y facturas sincronizan como
+  blobs. Sin conexión, una vez verificada la membresía, la app sigue
+  funcionando y sincroniza al volver internet; el estado y el detalle de
+  errores se ven en Inicio y en **Cuenta y sincronización**. Una prenda que
+  la nube no confirma queda en copia local de recuperación, no desaparece
+  en silencio.
 
-## Primer uso sincronizado
+## Primer uso sincronizado / reparación
 
-1. **Axel** (celular con los datos actuales): abrir la app actualizada,
-   descargar el respaldo que ofrece la pantalla de acceso, iniciar sesión con
-   su email + código y tocar **Crear espacio FreeHell y subir mis datos**.
-   Esperar a que el indicador diga **Sincronizado**.
-2. En **Cuenta y sincronización → Invitar a Mel**, cargar el email de Mel y
-   enviar la invitación.
-3. **Mel**: instalar la app, abrirla, elegir **Mel**, iniciar sesión con el
-   mismo email invitado y **Aceptar** la invitación. Los datos bajan solos.
-4. Prueba: cargar una venta de prueba de cada lado y verla en el otro
-   celular; después borrarla desde cualquiera de los dos.
+1. **Axel primero**, en el dispositivo donde creó el espacio: abrir la app
+   actualizada e iniciar sesión con `medina.axel668@gmail.com`. Si el
+   espacio/membresía estaban mal, la app los autorepara y confirma contra
+   el servidor; esperar a ver Inicio con **Sincronizado**.
+2. En **Cuenta y sincronización → Invitar a Mel**, enviar la invitación a
+   `freehell.ok@gmail.com` y esperar el mensaje de invitación verificada.
+3. **Mel** (compu o celular): si estaba adentro sin invitación, cerrar
+   sesión, volver a entrar con `freehell.ok@gmail.com`, **Aceptar** la
+   invitación y esperar la descarga hasta ver Inicio sincronizado.
+4. Prueba: Axel carga una prenda de prueba y Mel la ve; Mel carga otra y
+   Axel la ve; después borrar ambas desde cualquiera y confirmar que
+   desaparecen del otro lado.
 
 ## Qué viene después
 
