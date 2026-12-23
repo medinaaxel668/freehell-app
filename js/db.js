@@ -1,60 +1,116 @@
-// FreeHell — base de datos local (Dexie / IndexedDB)
+// FreeHell — base de datos (Dexie / IndexedDB + Dexie Cloud)
 //
-// FASE 1: solo local, sin sincronización.
-// SINCRONIZACIÓN (Dexie Cloud): cuando exista la base de FreeHell en Dexie Cloud,
-// se agrega el addon y la URL acá abajo (ver bloque comentado al final del
-// constructor). Las tablas ya están pensadas para sincronizar: ids propios
-// con prefijo + timestamp (no autoincrementales de un solo dispositivo) y
-// fotos/facturas como Blob, que Dexie Cloud sube con blob offloading.
-// No cambiar el nombre de la base ni borrar tablas: los datos viven acá.
+// SINCRONIZACIÓN: base Dexie Cloud separada de FreeHell (no es la del
+// trading-journal). Todos los datos de negocio viven en un único realm
+// compartido entre Axel y Mel, ambos con permisos completos (manage '*').
+// Ver la sección de sincronización en js/app.js para el flujo de primer
+// inicio de sesión, creación del realm, migración de datos locales e
+// invitación.
 //
 // IMPORTANTE (lección trading-journal): imports de esm.sh SIEMPRE pineados
 // con versión exacta, y Dexie + addon deben resolver una sola copia.
+// nameSuffix:false es CRÍTICO: sin eso el addon abriría una base local
+// nueva (freehell-ztyv035s2) vacía y los datos ya cargados en este celular
+// quedarían en la base vieja sin sincronizar.
 import Dexie from 'https://esm.sh/dexie@^4.4.5?target=es2022';
-// import dexieCloud from 'https://esm.sh/dexie-cloud-addon@4.4.15?deps=dexie@^4.4.5&target=es2022';
+import dexieCloud from 'https://esm.sh/dexie-cloud-addon@4.4.15?deps=dexie@^4.4.5&target=es2022';
 
-export const db = new Dexie('freehell', {
-  // addons: [dexieCloud], // <- sincronización
-});
+export const CLOUD_URL = 'https://ztyv035s2.dexie.cloud';
+
+/** Tablas de negocio: todo lo que se comparte en el realm FreeHell. */
+export const BUSINESS_TABLES = [
+  'garments', 'categories', 'sales', 'jarMovements',
+  'orders', 'expenses', 'expenseCategories', 'loans',
+];
+
+export const db = new Dexie('freehell', { addons: [dexieCloud] });
 
 db.version(1).stores({
-  // Prendas: una tarjeta por modelo+color. sizes = [{ size:'90', qty:2 }]
-  // photo = Blob comprimido (o null). categoryId puede ser null (sin categoría).
   garments: 'id, categoryId, name, updatedAt',
-  // Categorías de prendas (pijamas, bombis, …)
   categories: 'id, name',
-  // Ventas: items [{garmentId,name,color,size,qty,price,cost,gift}]
-  // payments [{method, net, charged, commissionPct}]  (net = lo que entra)
-  // total, netProfit, articles (sin regalitos), seller, customer {name,phone},
-  // balanceDue (saldo de seña), status: 'completa' | 'seña'
   sales: 'id, date, seller',
-  // Movimientos de frascos: jar, amount (+entra / −sale), reason,
-  // refType/refId (venta, gasto, préstamo…), date
   jarMovements: 'id, jar, date, refId',
-  // Clave/valor: comisiones, saldos iniciales de frascos, marca del círculo…
   settings: 'key',
-  // ---- Mercadería, gastos y préstamos ----
-  // Pedidos a proveedores (formato 2, dos partes): supplier, date, amount,
-  // shipping, total, jar, carrier, trackingNumber/trackingLoadedAt,
-  // items [{categoryId, name?, units, packValue, unitCost, photo Blob,
-  // received {name, price, units[{color,size,photo,garmentId}]}}],
-  // status (pendiente/recibido), invoice Blob al finalizar.
-  // Pedidos del formato anterior (items con garmentId/sizes) siguen
-  // legibles. Sin "quién lo cargó".
   orders: 'id, date, status, supplier',
-  // Gastos: amount, categoryId, kind (negocio/personal), jar, date, note
   expenses: 'id, date, kind, categoryId',
   expenseCategories: 'id, name, kind',
-  // Préstamos: tag, borrowed, installments, installmentValue, firstDue,
-  // paidCount, jar de ingreso
   loans: 'id, firstDue',
 });
 
-// Sincronización (NO activar hasta crear la base FreeHell):
-// db.cloud.configure({
-//   databaseUrl: 'https://XXXX.dexie.cloud', // URL de la base FreeHell
-//   requireAuth: true,
-// });
+// Versión 2 (sincronización): se agregan las tablas de control de acceso de
+// Dexie Cloud, los ajustes compartidos y los metadatos locales. No se cambia
+// ninguna clave primaria existente: los ids ya son strings únicos entre
+// dispositivos (prefijo + tiempo + azar, o deterministas para la siembra).
+db.version(2).stores({
+  garments: 'id, categoryId, name, updatedAt',
+  categories: 'id, name',
+  sales: 'id, date, seller',
+  jarMovements: 'id, jar, date, refId',
+  // Ajustes viejos (pre-sincronización): quedan locales, no se sincronizan.
+  // Al crear el realm se copian a sharedSettings y esta tabla se vacía.
+  settings: 'key',
+  orders: 'id, date, status, supplier',
+  expenses: 'id, date, kind, categoryId',
+  expenseCategories: 'id, name, kind',
+  loans: 'id, firstDue',
+  // Control de acceso Dexie Cloud (nombres y claves exactos según docs).
+  realms: '@realmId',
+  members: '@id, realmId, email, [realmId+email]',
+  roles: '[realmId+name]',
+  // Ajustes compartidos (comisiones, saldos iniciales, marca del círculo):
+  // id determinista setting_<clave> para que Axel y Mel no dupliquen filas.
+  sharedSettings: 'id, key',
+  // Metadatos de este celular (realm activo, asociación email→nombre):
+  // local, nunca se sincroniza.
+  localMeta: 'key',
+});
+
+db.cloud.configure({
+  databaseUrl: CLOUD_URL,
+  // La app muestra su propia pantalla de inicio de sesión y bloquea el uso
+  // hasta entrar y tener el realm listo; requireAuth:false permite leer los
+  // datos locales previos para respaldarlos/migrarlos sin mezclarlos antes
+  // de tiempo con la nube.
+  requireAuth: false,
+  customLoginGui: true,
+  nameSuffix: false,
+  unsyncedTables: ['settings', 'localMeta'],
+});
+
+/* ---------------- Realm activo y hooks de creación ---------------- */
+// El realm activo se espeja en localStorage para que los hooks (síncronos)
+// puedan estampar realmId en cada fila nueva sin depender de cada pantalla,
+// también sin conexión y apenas se reabre la app.
+let activeRealmId = null;
+try { activeRealmId = localStorage.getItem('freehell-realm-id') || null; } catch { /* sin storage */ }
+
+export function getActiveRealmId() { return activeRealmId; }
+export function setActiveRealmId(realmId) {
+  activeRealmId = realmId || null;
+  try {
+    if (activeRealmId) localStorage.setItem('freehell-realm-id', activeRealmId);
+    else localStorage.removeItem('freehell-realm-id');
+  } catch { /* sin storage: queda en memoria */ }
+}
+
+// Toda fila de negocio nueva nace en el realm compartido. Se pide
+// owner:null (sin dueño individual); si el addon lo reemplaza por el
+// creador, la membresía con manage '*' igual deja que Axel y Mel
+// editen/borren lo cargado por el otro.
+for (const tableName of [...BUSINESS_TABLES, 'sharedSettings']) {
+  db[tableName].hook('creating', (primKey, obj) => {
+    if (!activeRealmId || obj.demo) return;
+    if (!obj.realmId) obj.realmId = activeRealmId;
+    if (obj.owner === undefined) obj.owner = null;
+  });
+  db[tableName].hook('updating', (modifications) => {
+    if (!activeRealmId) return;
+    const patch = {};
+    if (modifications.realmId === undefined) patch.realmId = activeRealmId;
+    if (modifications.owner === undefined) patch.owner = null;
+    return patch;
+  });
+}
 
 let counter = 0;
 /** Id único entre dispositivos: prefijo + tiempo + azar. */
@@ -100,9 +156,7 @@ export const DEFAULT_SETTINGS = {
   ringGoalFloor: 100,
 };
 
-export async function getSettings() {
-  const rows = await db.settings.toArray();
-  const stored = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+function mergeSettings(stored) {
   return {
     commissions: { ...DEFAULT_SETTINGS.commissions, ...(stored.commissions || {}) },
     initialBalances: { ...DEFAULT_SETTINGS.initialBalances, ...(stored.initialBalances || {}) },
@@ -110,11 +164,40 @@ export async function getSettings() {
   };
 }
 
-export async function saveSetting(key, value) {
-  await db.settings.put({ key, value });
+/** Ajustes efectivos: compartidos si ya existen; si no, los locales viejos. */
+export async function getSettings() {
+  const shared = await db.sharedSettings.toArray();
+  if (shared.length) {
+    return mergeSettings(Object.fromEntries(shared.map((r) => [r.key, r.value])));
+  }
+  const rows = await db.settings.toArray();
+  return mergeSettings(Object.fromEntries(rows.map((r) => [r.key, r.value])));
 }
 
-/** Siembra inicial idempotente: categorías y ajustes por defecto. */
+export async function saveSetting(key, value) {
+  if (activeRealmId) {
+    await db.sharedSettings.put({
+      id: `setting_${key}`, key, value, realmId: activeRealmId, owner: null,
+    });
+  } else {
+    await db.settings.put({ key, value });
+  }
+}
+
+/** Filas de ajustes compartidos a partir de valores (para migración/siembra). */
+export function sharedSettingRows(values, realmId) {
+  const merged = mergeSettings(values || {});
+  return Object.entries(merged).map(([key, value]) => ({
+    id: `setting_${key}`, key, value, realmId, owner: null,
+  }));
+}
+
+/**
+ * Siembra local pre-sincronización. SOLO para importar un respaldo viejo sin
+ * sesión o datos locales previos: en un celular nuevo no se siembra nada
+ * hasta tener el realm, para no duplicar categorías/ajustes al aceptar la
+ * invitación (los datos compartidos bajan de la nube).
+ */
 export async function seedIfEmpty() {
   if ((await db.categories.count()) === 0) {
     await db.categories.bulkAdd(INITIAL_CATEGORIES.map((name, i) => ({
@@ -126,11 +209,42 @@ export async function seedIfEmpty() {
       id: `ecat_${i}`, ...c,
     })));
   }
-  if ((await db.settings.count()) === 0) {
+  if ((await db.settings.count()) === 0 && (await db.sharedSettings.count()) === 0) {
     await db.settings.bulkAdd([
       { key: 'commissions', value: { ...DEFAULT_SETTINGS.commissions } },
       { key: 'initialBalances', value: { ...DEFAULT_SETTINGS.initialBalances } },
       { key: 'ringGoalFloor', value: DEFAULT_SETTINGS.ringGoalFloor },
     ]);
   }
+}
+
+/** Siembra categorías/ajustes dentro del realm si todavía no existen. */
+export async function seedSharedIfEmpty(realmId) {
+  // Completar por id determinista: si ya bajaron de la nube no se duplican,
+  // y si faltan algunas (datos viejos parciales) se agregan en el realm.
+  const catIds = new Set(await db.categories.toCollection().primaryKeys());
+  const missingCats = INITIAL_CATEGORIES
+    .map((name, i) => ({ id: `cat_${i}`, name, sort: i, realmId, owner: null }))
+    .filter((c) => !catIds.has(c.id));
+  if (missingCats.length) await db.categories.bulkAdd(missingCats);
+  const ecatIds = new Set(await db.expenseCategories.toCollection().primaryKeys());
+  const missingEcats = INITIAL_EXPENSE_CATEGORIES
+    .map((c, i) => ({ id: `ecat_${i}`, ...c, realmId, owner: null }))
+    .filter((c) => !ecatIds.has(c.id));
+  if (missingEcats.length) await db.expenseCategories.bulkAdd(missingEcats);
+  if ((await db.sharedSettings.count()) === 0) {
+    const old = await db.settings.toArray();
+    const values = Object.fromEntries(old.map((r) => [r.key, r.value]));
+    await db.sharedSettings.bulkAdd(sharedSettingRows(values, realmId));
+  }
+}
+
+/* ---------------- Metadatos locales (no sincronizan) ---------------- */
+export async function getLocalMeta(key, fallback = null) {
+  const row = await db.localMeta.get(key);
+  return row ? row.value : fallback;
+}
+export async function setLocalMeta(key, value) {
+  if (value === null || value === undefined) await db.localMeta.delete(key);
+  else await db.localMeta.put({ key, value });
 }

@@ -398,3 +398,25 @@ html[data-theme="dark"] .link-btn { color: #e8a9ba; }
   padding:14px; margin-bottom:14px; background:var(--bg); }
 .unit-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; }
 [hidden] { display: none !important; }
+
+/* ---------- Sincronización (2026-12-22) ---------- */
+.sync-chip {
+  display: inline-flex; gap: 7px; align-items: center;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 999px; padding: 6px 12px; font-size: 13px; color: var(--muted);
+  font-weight: 600; max-width: 100%;
+}
+.sync-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--warn); flex: 0 0 auto; }
+.sync-chip.ok .sync-dot { background: var(--ok); }
+.sync-chip.error .sync-dot { background: var(--danger); }
+.sync-chip.offline .sync-dot { background: var(--muted); }
+.gate { padding-top: 42px; }
+.gate-brand {
+  text-align: center; font-size: 44px; font-weight: 800;
+  letter-spacing: -.03em; color: var(--brand);
+}
+html[data-theme="dark"] .gate-brand { color: #e8a9ba; }
+.gate-sub { text-align: center; color: var(--muted); margin: 4px 0 22px; font-size: 14px; }
+.gate-card { margin-top: 0; }
+.gate-card .btn { margin-top: 12px; }
+.gate-card .btn:first-of-type { margin-top: 0; }

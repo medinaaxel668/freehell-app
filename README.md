@@ -1,4 +1,4 @@
-# FreeHell — app web (fase 2 + mercadería en dos partes)
+# FreeHell — app web (sincronización Axel/Mel)
 
 App web instalable (PWA) para FreeHell: stock, ventas y balance.
 Vanilla HTML/CSS/JS + Dexie (IndexedDB), igual que trading-journal.
@@ -54,18 +54,39 @@ Vanilla HTML/CSS/JS + Dexie (IndexedDB), igual que trading-journal.
   gráfico ventas/ganancia, gráfico mensual de gastos, rankings y
   exportar/compartir el resumen.
 - **Calculadora** de comisiones y **Exportar**: respaldo JSON completo
-  descargable e importable, saldos iniciales de frascos y datos de prueba
-  cargables/borrables sin tocar los reales.
+  descargable e importable y saldos iniciales de frascos. Los datos de prueba
+  quedan bloqueados con la sincronización activa para que nunca se mezclen
+  con los reales compartidos (solo se pueden borrar si quedaron de antes).
+- **Sincronización Axel/Mel (Dexie Cloud)**: base separada de FreeHell
+  (`ztyv035s2.dexie.cloud`, no tocar las bases del trading-journal) y un
+  único espacio compartido (realm) con acceso completo para ambos
+  (`manage '*'`). Cada uno entra con su email y un código que llega por
+  correo (sin contraseña); el nombre Axel/Mel queda asociado a la sesión en
+  cada celular para registrar quién cargó cada venta. Fotos y facturas
+  sincronizan como blobs. Sin conexión la app sigue funcionando y sincroniza
+  al volver internet; el estado se ve en Inicio y en **Cuenta y
+  sincronización** (menú FreeHell), desde donde también se invita a Mel por
+  email y se cierra sesión. Sin sesión la app queda bloqueada en la pantalla
+  de acceso: nada local se mezcla con la nube por error.
+
+## Primer uso sincronizado
+
+1. **Axel** (celular con los datos actuales): abrir la app actualizada,
+   descargar el respaldo que ofrece la pantalla de acceso, iniciar sesión con
+   su email + código y tocar **Crear espacio FreeHell y subir mis datos**.
+   Esperar a que el indicador diga **Sincronizado**.
+2. En **Cuenta y sincronización → Invitar a Mel**, cargar el email de Mel y
+   enviar la invitación.
+3. **Mel**: instalar la app, abrirla, elegir **Mel**, iniciar sesión con el
+   mismo email invitado y **Aceptar** la invitación. Los datos bajan solos.
+4. Prueba: cargar una venta de prueba de cada lado y verla en el otro
+   celular; después borrarla desde cualquiera de los dos.
 
 ## Qué viene después
 
-**Sincronización entre los dos celulares con Dexie Cloud** (base separada de
-FreeHell; `js/db.js` ya está preparado, no tocar la base del trading-journal)
-y notificaciones push reales. Por ahora los avisos (monotributo, cuotas,
-Go Cuotas acreditado) se ven dentro de la app al abrirla.
-
-> En esta fase los datos viven **en cada celular por separado**. Descargá un
-> respaldo desde el menú Exportar cada tanto.
+**Notificaciones push reales** (requieren un servidor que las envíe). Por
+ahora los avisos (monotributo, cuotas, Go Cuotas acreditado, pedido por
+llegar) se ven dentro de la app al abrirla.
 
 ## Probarla en la compu
 
@@ -105,5 +126,5 @@ icons/                íconos de la app
 ```
 
 Importante: los imports de Dexie desde esm.sh están **pineados con versión**
-(`dexie@^4.4.5?target=es2022`). No pasar a imports sin versión: en
+(`dexie@^4.4.5?target=es2022` + `dexie-cloud-addon@4.4.15`). No pasar a imports sin versión: en
 trading-journal eso rompió la app por copias duplicadas del módulo.

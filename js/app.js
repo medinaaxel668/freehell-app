@@ -1,7 +1,10 @@
 // FreeHell — Inicio, Catálogo, Vender, Mercadería, Gastos, Préstamos,
-// Frascos y Resumen con datos locales. Sincronización: fase siguiente.
+// Frascos y Resumen, sincronizado entre Axel y Mel con Dexie Cloud
+// (un realm compartido; ver sección de sincronización más abajo).
 import {
   db, newId, seedIfEmpty, getSettings, saveSetting,
+  BUSINESS_TABLES, getActiveRealmId, setActiveRealmId,
+  sharedSettingRows, seedSharedIfEmpty, getLocalMeta, setLocalMeta,
   JARS, PAYMENT_METHODS,
 } from './db.js';
 import {
@@ -33,6 +36,8 @@ const PATHS = {
   gift: '<rect x="4" y="10" width="16" height="4"/><path d="M6 14v7h12v-7"/><path d="M12 10v11"/><path d="M12 10a3 3 0 1 1 3-3c0 2-3 3-3 3zM12 10a3 3 0 1 0-3-3c0 2 3 3 3 3z"/>',
   camera: '<path d="M4 8h3l2-2.5h6L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
   cash: '<rect x="3" y="7" width="18" height="11" rx="2"/><circle cx="12" cy="12.5" r="2.8"/>',
+  sync: '<path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 3v4h-4"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 5-6 8-6s6.5 2 8 6"/>',
 };
 const icon = (name) =>
   `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PATHS[name] || ''}</svg>`;
@@ -91,7 +96,7 @@ function toast(msg, { actionLabel = null, onAction = null, error = false, ms = 6
   if (actionLabel) $('#toast-action').onclick = () => { root.innerHTML = ''; onAction?.(); };
 }
 function showError(err, context = 'Algo salió mal') {
-  console.error(context, err);
+  console.error(context, err?.stack || err);
   toast(`${context}: ${err?.message || err}. No se perdió ningún dato guardado.`, { error: true, ms: 9000 });
 }
 
@@ -103,7 +108,13 @@ function openSheet(html, onMount) {
   root.querySelector('[data-close-sheet]').onclick = closeSheet;
   onMount?.(root.querySelector('.sheet'));
 }
-function closeSheet() { $('#sheet-root').innerHTML = ''; }
+function closeSheet() {
+  $('#sheet-root').innerHTML = '';
+  if (syncState.pendingRemoteRefresh && syncReady()) {
+    syncState.pendingRemoteRefresh = false;
+    refreshFromRemote();
+  }
+}
 
 
 /* ---------------- Menú lateral ---------------- */
@@ -123,7 +134,9 @@ function openDrawer() {
       ${item('gastos', 'receipt', 'Gastos')}
       ${item('calculadora', 'calc', 'Calculadora')}
       ${item('exportar', 'share', 'Exportar')}
-      <div class="drawer-foot">Datos guardados en este celular.<br>La sincronización con Mel viene en la próxima fase.</div>
+      ${item('cuenta', 'sync', 'Cuenta y sincronización')}
+      <div class="drawer-foot">${esc(syncStatusInfo().label)}<br>
+      Sesión: ${esc(userEmail() || 'sin sesión')} · cargando como ${esc(state.seller)}</div>
     </aside>`;
   requestAnimationFrame(() => {
     $('#drawer').classList.add('open');
@@ -143,6 +156,7 @@ function openDrawer() {
       setTimeout(() => {
         if (a === 'calculadora') openCalculator();
         else if (a === 'exportar') openExport();
+        else if (a === 'cuenta') openAccount();
         else { state.returnTo = 'inicio'; go(a); }
       }, 220);
     };
@@ -210,7 +224,10 @@ function viewInicio() {
       <button class="brand-btn" data-action="drawer" aria-label="Abrir menú">${icon('menu')}FreeHell</button>
       <button class="icon-btn" data-action="theme" aria-label="Cambiar tema claro u oscuro">${icon(dark ? 'sun' : 'moon')}</button>
     </div>
-    <button class="seller-chip" data-action="seller">Cargando como <b>${esc(state.seller)}</b> · cambiar</button>
+    <div class="row" style="flex-wrap:wrap">
+      <button class="seller-chip" data-action="seller">Cargando como <b>${esc(state.seller)}</b> · cambiar</button>
+      ${syncChipHtml()}
+    </div>
     ${alertsHtml()}
 
     <div class="ring-wrap"><div class="ring">
@@ -1027,12 +1044,16 @@ async function processGoCuotas() {
   const now = new Date().toISOString();
   const records = [];
   for (const m of due) {
-    records.push(movementRecord('gocuotas', -m.amount,
-      'Go Cuotas acreditado a Mercado Pago (24 días)', 'gocuotas-credit', m.id, now, m.demo));
-    records.push(movementRecord('mercadopago', m.amount,
-      'Acreditación Go Cuotas (24 días)', 'gocuotas-credit', m.id, now, m.demo));
+    // Ids deterministas: si Axel y Mel abren la app a la vez, la acreditación
+    // es la misma fila y no se duplica el dinero al sincronizar.
+    records.push({ ...movementRecord('gocuotas', -m.amount,
+      'Go Cuotas acreditado a Mercado Pago (24 días)', 'gocuotas-credit', m.id, now, m.demo),
+      id: `m_gc_${m.id}_out`, realmId: m.realmId, owner: m.owner });
+    records.push({ ...movementRecord('mercadopago', m.amount,
+      'Acreditación Go Cuotas (24 días)', 'gocuotas-credit', m.id, now, m.demo),
+      id: `m_gc_${m.id}_in`, realmId: m.realmId, owner: m.owner });
   }
-  await db.jarMovements.bulkAdd(records);
+  await db.jarMovements.bulkPut(records);
   await loadData();
   return due;
 }
@@ -3116,6 +3137,708 @@ function openCalculator() {
   renderSheet();
 }
 
+/* ---------------- Sincronización con Mel (Dexie Cloud) ----------------
+   Modelo: un único realm compartido "FreeHell". Axel lo crea en su primer
+   inicio de sesión y sus datos locales se migran al realm (realmId en cada
+   fila, owner:null). Mel entra con su email, acepta la invitación y recibe
+   todo; ambos tienen permisos completos (manage '*'). Sin sesión o sin
+   realm listo la app queda en la pantalla de acceso: no se mezclan datos
+   locales sin dueño con la nube ni se puede cargar nada a medias.
+   Los avisos siguen siendo dentro de la app; push real requiere servidor
+   y queda como paso siguiente. */
+const syncState = {
+  phase: 'checking', // checking|login|setup|invite|downloading|conflict|blocked|ready
+  user: null,
+  cloud: null, // último SyncState de Dexie Cloud
+  invites: [],
+  realmId: getActiveRealmId(),
+  members: [],
+  local: { total: 0, demo: 0, unassigned: 0, otherRealm: 0 },
+  error: null,
+  busy: false,
+  pendingRemoteRefresh: false,
+};
+const syncReady = () => syncState.phase === 'ready' && !!syncState.realmId;
+const isLoggedIn = (u = syncState.user) => !!(u && u.isLoggedIn && u.userId);
+const userEmail = (u = syncState.user) => (u?.email || '').trim().toLowerCase();
+
+function syncStatusInfo() {
+  if (!isLoggedIn()) return { id: 'login', label: 'Sin sesión' };
+  if (!navigator.onLine || syncState.cloud?.phase === 'offline' || syncState.cloud?.status === 'offline')
+    return { id: 'offline', label: 'Sin conexión · se sincroniza al volver internet' };
+  if (syncState.cloud?.phase === 'error' || syncState.cloud?.status === 'error')
+    return { id: 'error', label: 'Error de sincronización · tocá para ver' };
+  if (['pushing', 'pulling', 'not-in-sync', 'initial'].includes(syncState.cloud?.phase)
+    || syncState.cloud?.status === 'connecting')
+    return { id: 'syncing', label: 'Sincronizando…' };
+  if (syncState.cloud?.phase === 'in-sync' || syncState.cloud?.status === 'connected')
+    return { id: 'ok', label: 'Sincronizado' };
+  return { id: 'syncing', label: 'Sincronizando…' };
+}
+function syncChipHtml() {
+  const s = syncStatusInfo();
+  return `<button class="sync-chip ${s.id}" id="sync-chip" data-action="account"
+    aria-label="Cuenta y sincronización"><span class="sync-dot"></span>${esc(s.label)}</button>`;
+}
+function updateSyncChipDom() {
+  const el = document.getElementById('sync-chip');
+  if (el) el.outerHTML = syncChipHtml(), bindEvents();
+}
+
+async function refreshLocalSyncInfo() {
+  let total = 0, demo = 0, unassigned = 0, otherRealm = 0;
+  for (const t of BUSINESS_TABLES) {
+    const rows = await db[t].toArray();
+    total += rows.length;
+    demo += rows.filter((r) => r.demo).length;
+    if (syncState.realmId) {
+      unassigned += rows.filter((r) => !r.demo && r.realmId !== syncState.realmId
+        && !['categories', 'expenseCategories'].includes(t)).length;
+      otherRealm += rows.filter((r) => r.realmId && r.realmId !== syncState.realmId).length;
+    }
+  }
+  syncState.local = { total, demo, unassigned, otherRealm };
+  return syncState.local;
+}
+
+async function discoverRealm() {
+  const [realms, members] = await Promise.all([db.realms.toArray(), db.members.toArray()]);
+  const metaRealm = await getLocalMeta('realmId');
+  const realm = realms.find((r) => r.realmId === metaRealm)
+    || realms.find((r) => (r.name || '').trim().toLowerCase() === 'freehell')
+    || realms[0] || null;
+  syncState.realmId = realm?.realmId || null;
+  syncState.members = realm ? members.filter((m) => m.realmId === realm.realmId) : [];
+  return realm;
+}
+
+async function rememberSellerForEmail(email, name) {
+  if (!email || !['Axel', 'Mel'].includes(name)) return;
+  const map = await getLocalMeta('sellerByEmail', {});
+  map[email] = name;
+  await setLocalMeta('sellerByEmail', map);
+}
+async function applySellerForUser() {
+  const email = userEmail();
+  if (!email) return;
+  const map = await getLocalMeta('sellerByEmail', {});
+  const member = syncState.members.find((m) => (m.email || '').toLowerCase() === email);
+  const name = map[email] || (['Axel', 'Mel'].includes(member?.name) ? member.name : null);
+  if (name) {
+    state.seller = name;
+    localStorage.setItem('freehell-seller', name);
+  }
+}
+
+async function finalizeRealmReady() {
+  const realmId = syncState.realmId;
+  if (!realmId) return false;
+  setActiveRealmId(realmId);
+  await setLocalMeta('realmId', realmId);
+  await setLocalMeta('realmUserId', syncState.user?.userId || null);
+  await applySellerForUser();
+  await refreshLocalSyncInfo();
+  if (syncState.local.demo > 0) {
+    syncState.phase = 'conflict';
+    syncState.error = 'Hay datos de prueba en este celular. Borralos antes de usar la sincronización para que no se mezclen con los datos reales compartidos.';
+    render();
+    return false;
+  }
+  if (syncState.local.unassigned > 0) {
+    syncState.phase = 'conflict';
+    syncState.error = null;
+    render();
+    return false;
+  }
+  syncState.phase = 'ready';
+  syncState.error = null;
+  await loadData();
+  const credited = await processGoCuotas();
+  render();
+  if (credited.length) {
+    toast(`Go Cuotas acreditado: entraron ${money(credited.reduce((a, m) => a + m.amount, 0))} a Mercado Pago.`);
+  }
+  return true;
+}
+
+async function evaluateSyncAccess({ fromSync = false } = {}) {
+  if (!isLoggedIn()) {
+    syncState.phase = 'login';
+    await refreshLocalSyncInfo().catch(() => {});
+    render();
+    return;
+  }
+  const metaRealm = await getLocalMeta('realmId');
+  const realm = await discoverRealm();
+  await refreshLocalSyncInfo();
+  if (syncState.invites.length && !realm) {
+    syncState.phase = 'invite';
+    render();
+    return;
+  }
+  if (!realm) {
+    // Datos locales de un realm anterior y esta cuenta no es miembro:
+    // no crear otro realm encima ni migrar datos ajenos.
+    if (metaRealm && syncState.local.otherRealm > 0) {
+      syncState.phase = 'blocked';
+      render();
+      return;
+    }
+    // Antes de ofrecer crear el espacio hay que terminar la primera
+    // sincronización: si el realm ya existe en la nube (otro celular),
+    // baja solo y no se crea un segundo espacio por error.
+    if (syncState.cloud?.phase !== 'in-sync') {
+      syncState.phase = 'downloading';
+      render();
+      db.cloud.sync().catch((e) => {
+        syncState.error = `No se pudo sincronizar: ${e?.message || e}. Revisá la conexión y reintentá.`;
+        render();
+      });
+      return;
+    }
+    syncState.phase = 'setup';
+    render();
+    return;
+  }
+  if (metaRealm === realm.realmId) {
+    // Este celular ya usaba este realm: listo también sin conexión.
+    if (!syncReady()) await finalizeRealmReady();
+    else updateSyncChipDom();
+    return;
+  }
+  // Realm recién descubierto (segundo celular o invitación aceptada):
+  // esperar la primera descarga completa antes de habilitar la carga.
+  if (syncState.cloud?.phase === 'in-sync' || fromSync) {
+    await finalizeRealmReady();
+    return;
+  }
+  syncState.phase = 'downloading';
+  render();
+  db.cloud.sync().catch((e) => {
+    syncState.error = `No se pudo sincronizar: ${e?.message || e}`;
+    render();
+  });
+}
+
+async function createRealmAndMigrate() {
+  if (!isLoggedIn()) throw new Error('Primero iniciá sesión con tu email.');
+  await refreshLocalSyncInfo();
+  if (syncState.local.demo > 0)
+    throw new Error('Hay datos de prueba cargados. Borralos antes de crear el espacio compartido.');
+  const email = userEmail();
+  const name = state.seller;
+  let realmId = null;
+  const tables = [db.realms, db.members, db.sharedSettings, db.settings, db.localMeta,
+    ...BUSINESS_TABLES.map((t) => db[t])];
+  realmId = `rlm-freehell-${newId('r')}`;
+  await db.transaction('rw', tables, async () => {
+    await db.realms.add({
+      realmId,
+      name: 'FreeHell',
+      represents: 'los datos compartidos de FreeHell (stock, ventas, pedidos, gastos, préstamos y frascos)',
+    });
+    // El dueño también necesita ser miembro para que el realm y sus objetos
+    // se le sincronicen; permisos completos para ambos.
+    await db.members.add({
+      id: `mmb-${newId('m')}`,
+      realmId, email, name, invite: false,
+      userId: syncState.user.userId,
+      permissions: { manage: '*' },
+    });
+    for (const t of BUSINESS_TABLES) {
+      await db[t].toCollection().modify({ realmId, owner: null });
+    }
+    const old = await db.settings.toArray();
+    const values = Object.fromEntries(old.map((r) => [r.key, r.value]));
+    await db.sharedSettings.bulkPut(sharedSettingRows(values, realmId));
+    await db.settings.clear();
+    await db.localMeta.put({ key: 'realmId', value: realmId });
+  });
+  syncState.realmId = realmId;
+  setActiveRealmId(realmId);
+  await rememberSellerForEmail(email, name);
+  await discoverRealm();
+  await seedSharedIfEmpty(realmId);
+  await finalizeRealmReady();
+  db.cloud.sync().catch((e) => showError(e, 'El espacio se creó, pero la primera sincronización falló'));
+  toast('Espacio FreeHell creado. Tus datos se están subiendo a la nube.');
+}
+
+async function mergeLocalIntoRealm() {
+  const realmId = syncState.realmId;
+  if (!realmId) throw new Error('Todavía no hay un espacio compartido activo.');
+  await refreshLocalSyncInfo();
+  if (syncState.local.demo > 0) throw new Error('Primero borrá los datos de prueba.');
+  await db.transaction('rw',
+    [...BUSINESS_TABLES.map((t) => db[t]), db.sharedSettings, db.settings],
+    async () => {
+      for (const t of BUSINESS_TABLES) {
+        const rows = (await db[t].toArray()).filter((r) => r.realmId !== realmId);
+        for (const r of rows) await db[t].update(r.id, { realmId, owner: null });
+      }
+      if ((await db.sharedSettings.count()) === 0) {
+        const old = await db.settings.toArray();
+        const values = Object.fromEntries(old.map((r) => [r.key, r.value]));
+        await db.sharedSettings.bulkPut(sharedSettingRows(values, realmId));
+        await db.settings.clear();
+      }
+    });
+  await finalizeRealmReady();
+  db.cloud.sync().catch((e) => showError(e, 'No se pudo sincronizar'));
+  toast('Datos locales sumados al espacio compartido.');
+}
+
+async function deleteLocalUnassigned() {
+  const realmId = syncState.realmId;
+  await db.transaction('rw', BUSINESS_TABLES.map((t) => db[t]), async () => {
+    for (const t of BUSINESS_TABLES) {
+      if (['categories', 'expenseCategories'].includes(t)) continue;
+      const rows = (await db[t].toArray())
+        .filter((r) => r.demo || r.realmId !== realmId);
+      await db[t].bulkDelete(rows.map((r) => r.id));
+    }
+    // Categorías locales se fusionan por id determinista, no se borran.
+    for (const t of ['categories', 'expenseCategories']) {
+      const rows = (await db[t].toArray()).filter((r) => r.realmId !== realmId);
+      for (const r of rows) await db[t].update(r.id, { realmId, owner: null });
+    }
+  });
+  await finalizeRealmReady();
+  toast('Copia local no compartida borrada. Quedan los datos del espacio FreeHell.');
+}
+
+async function inviteToRealm(emailRaw, nameRaw) {
+  const realmId = syncState.realmId;
+  if (!realmId) throw new Error('Primero tiene que existir el espacio FreeHell.');
+  const email = String(emailRaw || '').trim().toLowerCase();
+  const name = String(nameRaw || '').trim() || 'Mel';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+    throw new Error('Ese email no parece válido. Revisalo y probá de nuevo.');
+  if (email === userEmail()) throw new Error('Ese es tu propio email: ya tenés acceso.');
+  await discoverRealm();
+  const existing = syncState.members.find((m) => (m.email || '').toLowerCase() === email);
+  if (existing && !existing.rejected) {
+    throw new Error(existing.accepted || existing.userId
+      ? `${name} ya aceptó la invitación y tiene acceso completo.`
+      : `Ya hay una invitación pendiente para ${email}.`);
+  }
+  if (existing?.rejected) await db.members.delete(existing.id);
+  await db.members.add({
+    id: `mmb-${newId('m')}`,
+    realmId, email, name, invite: true,
+    permissions: { manage: '*' },
+  });
+  await discoverRealm();
+  db.cloud.sync().catch((e) => showError(e, 'La invitación quedó guardada, pero no se pudo sincronizar todavía'));
+  toast(`Invitación creada para ${email}. Le va a llegar un email y también la va a ver al entrar a la app.`);
+}
+
+function memberStatus(m) {
+  if (m.rejected) return 'rechazada';
+  if (m.accepted || m.userId) return 'aceptada · acceso completo';
+  return 'pendiente de aceptar';
+}
+
+function openAccount() {
+  const s = syncStatusInfo();
+  const email = userEmail();
+  const others = syncState.members.filter((m) => (m.email || '').toLowerCase() !== email);
+  openSheet(`<h2>Cuenta y sincronización</h2>
+    <div class="kv"><span>Estado</span><b>${esc(s.label)}</b></div>
+    <div class="kv"><span>Sesión</span><b>${esc(email || 'sin sesión')}</b></div>
+    <div class="kv"><span>Cargando como</span><b>${esc(state.seller)}</b></div>
+    <div class="kv"><span>Espacio compartido</span><b>${syncState.realmId ? 'FreeHell' : 'todavía no creado'}</b></div>
+    ${syncState.cloud?.phase === 'error' && syncState.cloud?.error
+      ? `<div class="error-box" style="margin-top:12px">La última sincronización falló: ${esc(syncState.cloud.error.message || syncState.cloud.error)}. Los datos quedan guardados en este celular y se reintenta solo; también podés tocar Sincronizar ahora.</div>` : ''}
+    <button class="btn block" id="acc-sync" style="margin-top:14px">Sincronizar ahora</button>
+
+    <h2>Quién tiene acceso</h2>
+    <div class="kv"><span>${esc(state.seller)} (vos)</span><b>acceso completo</b></div>
+    ${others.length ? others.map((m) => `<div class="kv"><span>${esc(m.name || 'Invitada')} · ${esc(m.email || '')}</span><b>${esc(memberStatus(m))}</b></div>`).join('')
+      : '<p class="small muted">Todavía no invitaste a nadie más.</p>'}
+
+    <h2>Invitar a Mel</h2>
+    <p class="small muted">Con su email va a poder entrar desde su celular, aceptar la
+    invitación y ver/cargar todo igual que vos. Sin permisos recortados.</p>
+    <div class="field"><label>Nombre</label><input class="input" id="acc-invite-name" value="Mel"></div>
+    <div class="field"><label>Email de Mel</label>
+      <input class="input" id="acc-invite-email" type="email" inputmode="email"
+        autocomplete="email" placeholder="mel@ejemplo.com"></div>
+    <button class="btn primary block" id="acc-invite">Enviar invitación</button>
+
+    <h2>Sesión en este celular</h2>
+    <p class="small muted">Cerrar sesión bloquea la app en este celular hasta volver a entrar.
+    Los datos compartidos quedan en la nube y en el otro celular.</p>
+    <button class="btn danger block" id="acc-logout">Cerrar sesión</button>
+    <button class="btn block" data-close style="margin-top:10px">Cerrar</button>`, (sheet) => {
+    sheet.querySelector('[data-close]').onclick = closeSheet;
+    sheet.querySelector('#acc-sync').onclick = async () => {
+      try { await db.cloud.sync(); toast('Sincronización pedida.'); }
+      catch (e) { showError(e, 'No se pudo sincronizar'); }
+    };
+    sheet.querySelector('#acc-invite').onclick = async () => {
+      try {
+        await inviteToRealm(sheet.querySelector('#acc-invite-email').value,
+          sheet.querySelector('#acc-invite-name').value);
+        openAccount();
+      } catch (e) { showError(e, 'No se pudo invitar'); }
+    };
+    sheet.querySelector('#acc-logout').onclick = () => confirmLogout();
+  });
+}
+
+function confirmLogout() {
+  openSheet(`<h2>¿Cerrar sesión en este celular?</h2>
+    <p class="muted">La app va a quedar bloqueada hasta que vuelvas a entrar con tu email
+    y el código que te llega por correo. Si cargaste algo sin conexión y todavía no
+    sincronizó, primero conectate a internet y tocá <b>Sincronizar ahora</b>.</p>
+    <button class="btn primary block" id="logout-yes">Sí, cerrar sesión</button>
+    <button class="btn block" id="logout-no" style="margin-top:10px">Cancelar</button>`, (sheet) => {
+    sheet.querySelector('#logout-no').onclick = openAccount;
+    sheet.querySelector('#logout-yes').onclick = async () => {
+      try {
+        if (navigator.onLine) await db.cloud.sync().catch(() => {});
+        await db.cloud.logout();
+        closeSheet();
+        syncState.user = null;
+        syncState.phase = 'login';
+        render();
+        toast('Sesión cerrada en este celular.');
+      } catch (e) { showError(e, 'No se pudo cerrar la sesión'); }
+    };
+  });
+}
+
+/* Pantalla de acceso: sin sesión / sin realm / invitación / conflictos. */
+function viewSyncGate() {
+  const local = syncState.local;
+  const sellerPick = `<div class="field"><label>¿Quién sos?</label>
+    <div class="row">${['Axel', 'Mel'].map((n) =>
+      `<button class="btn grow${state.seller === n ? ' primary' : ''}" data-gate-seller="${n}">${n}</button>`).join('')}</div>
+    <p class="small muted">Queda guardado en este celular y se registra en cada venta.</p></div>`;
+  let body = '';
+  if (syncState.phase === 'checking') {
+    body = `<p class="muted">Revisando la sesión y los datos de este celular…</p>`;
+  } else if (syncState.phase === 'login') {
+    body = `${sellerPick}
+      <p class="muted">Entrá con tu email: te llega un código por correo, sin contraseña.
+      ${local.total ? `En este celular ya hay datos cargados (${local.total} registros): al entrar por primera vez se suben al espacio compartido, no se pierden.` : 'Al entrar vas a ver los datos compartidos de FreeHell.'}</p>
+      ${local.demo ? `<div class="error-box">Hay datos de prueba cargados en este celular.
+        Borralos antes de entrar, así no se mezclan con los datos reales compartidos.</div>
+        <button class="btn danger block" id="gate-clear-demo">Borrar datos de prueba</button>` : ''}
+      <button class="btn primary block" id="gate-login" ${local.demo ? 'disabled' : ''}>Iniciar sesión con mi email</button>
+      ${local.total ? `<button class="btn block" id="gate-backup" style="margin-top:10px">Descargar respaldo antes de entrar</button>` : ''}
+      <p class="small muted">Sin iniciar sesión la app no muestra ni carga datos: así nada
+      local se mezcla con la nube por error.</p>`;
+  } else if (syncState.phase === 'invite') {
+    body = `<p class="muted">Entraste como <b>${esc(userEmail())}</b> y tenés una invitación
+      al espacio compartido de FreeHell, con acceso completo.</p>
+      ${syncState.invites.map((inv, i) => `<div class="card wide">
+        <div class="label">Invitación</div>
+        <div class="value" style="font-size:19px">${esc(inv.realm?.name || 'FreeHell')}</div>
+        <div class="small muted">${esc(inv.realm?.represents || 'Datos compartidos de FreeHell')}</div>
+        <div class="row" style="margin-top:12px">
+          <button class="btn primary grow" data-gate-accept="${i}">Aceptar y descargar datos</button>
+          <button class="btn danger" data-gate-reject="${i}">Rechazar</button>
+        </div></div>`).join('')}`;
+  } else if (syncState.phase === 'downloading') {
+    body = `<p class="muted">Ya tenés acceso al espacio FreeHell. Estamos descargando los datos
+      compartidos a este celular…</p>
+      ${syncState.error ? `<div class="error-box">${esc(syncState.error)}</div>` : ''}
+      <button class="btn primary block" id="gate-retry">Reintentar sincronización</button>`;
+  } else if (syncState.phase === 'conflict') {
+    body = `${syncState.error ? `<div class="error-box">${esc(syncState.error)}</div>` : ''}
+      ${local.demo ? `<button class="btn danger block" id="gate-clear-demo">Borrar datos de prueba</button>` : ''}
+      ${local.unassigned ? `<p class="muted">Este celular tiene <b>${local.unassigned} registros locales</b>
+        que todavía no están en el espacio compartido. Elegí qué hacer: sumarlos a FreeHell
+        (se van a ver en los dos celulares) o borrar solo esa copia local.</p>
+        <button class="btn primary block" id="gate-merge">Sumar mis datos locales a FreeHell</button>
+        <button class="btn danger block" id="gate-delete-local" style="margin-top:10px">Borrar la copia local no compartida</button>
+        <button class="btn block" id="gate-backup" style="margin-top:10px">Descargar respaldo antes</button>` : ''}`;
+  } else if (syncState.phase === 'blocked') {
+    body = `<div class="error-box">Los datos guardados en este celular pertenecen a un espacio
+      FreeHell al que esta cuenta (${esc(userEmail())}) no tiene acceso. No se creó ni se
+      mezcló nada.</div>
+      <p class="muted">Cerrá sesión y entrá con el email de Axel o de Mel que ya tenga acceso.</p>
+      <button class="btn primary block" id="gate-logout">Cerrar sesión y entrar con otro email</button>`;
+  } else { // setup
+    body = `${sellerPick}
+      <p class="muted">Entraste como <b>${esc(userEmail())}</b>, pero este celular todavía no
+      está conectado al espacio compartido de FreeHell.</p>
+      ${state.seller === 'Mel'
+        ? `<div class="card wide"><div class="label">Esperando invitación</div>
+           <div class="small muted" style="margin-top:6px">Pedile a Axel que te invite desde
+           su app (menú FreeHell → Cuenta y sincronización) con este email:
+           <b>${esc(userEmail())}</b>. Cuando la invitación llegue, acá va a aparecer para aceptarla.</div></div>
+           <button class="btn primary block" id="gate-retry" style="margin-top:12px">Ya me invitaron · revisar de nuevo</button>`
+        : `<p class="muted">${local.total
+            ? `Se va a crear el espacio compartido y se van a subir los datos que ya están en este celular (${local.total} registros, con fotos y facturas). Después invitás a Mel desde la cuenta.`
+            : 'Se va a crear el espacio compartido vacío, con las categorías y ajustes iniciales. Después invitás a Mel desde la cuenta.'}</p>
+           ${local.demo ? `<div class="error-box">Primero borrá los datos de prueba para que no se suban.</div>
+             <button class="btn danger block" id="gate-clear-demo">Borrar datos de prueba</button>` : ''}
+           <button class="btn primary block" id="gate-create" ${local.demo ? 'disabled' : ''}>Crear espacio FreeHell y subir mis datos</button>
+           ${local.total ? `<button class="btn block" id="gate-backup" style="margin-top:10px">Descargar respaldo antes</button>` : ''}`}
+      <button class="btn block" id="gate-logout" style="margin-top:10px">Cerrar sesión</button>`;
+  }
+  return `<main class="gate">
+    <div class="gate-brand">FreeHell</div>
+    <div class="gate-sub">Stock, ventas y balance · sincronizado entre Axel y Mel</div>
+    <div class="card wide gate-card">
+      <h1 style="font-size:22px">Cuenta y sincronización</h1>
+      ${body}
+    </div>
+    <p class="small muted" style="text-align:center">Sin conexión, una vez que ya entraste,
+    la app sigue funcionando y sincroniza al volver internet.</p>
+  </main>`;
+}
+
+function bindSyncGate() {
+  const app = $('#app');
+  $$('[data-gate-seller]', app).forEach((b) => {
+    b.onclick = () => {
+      state.seller = b.dataset.gateSeller;
+      localStorage.setItem('freehell-seller', state.seller);
+      render();
+    };
+  });
+  const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = () => fn().catch((e) => showError(e)); };
+  on('gate-login', async () => {
+    await refreshLocalSyncInfo();
+    if (syncState.local.demo > 0) throw new Error('Primero borrá los datos de prueba.');
+    try { await db.cloud.login(); }
+    catch (e) {
+      if (/cancel|abort/i.test(e?.message || String(e))) {
+        toast('Inicio de sesión cancelado. Podés entrar cuando quieras.');
+        return;
+      }
+      throw e;
+    }
+  });
+  on('gate-backup', async () => { await exportBackup(); });
+  on('gate-clear-demo', async () => {
+    await clearDemo();
+    await refreshLocalSyncInfo();
+    await loadData();
+    if (syncState.realmId && isLoggedIn()) await finalizeRealmReady();
+    else render();
+    toast('Datos de prueba borrados. Tus datos reales quedaron intactos.');
+  });
+  on('gate-create', async () => {
+    if (syncState.busy) return;
+    syncState.busy = true;
+    try { await createRealmAndMigrate(); }
+    finally { syncState.busy = false; }
+  });
+  on('gate-retry', async () => {
+    syncState.error = null;
+    await db.cloud.sync().catch((e) => { syncState.error = `No se pudo sincronizar: ${e?.message || e}`; });
+    await evaluateSyncAccess({ fromSync: syncState.cloud?.phase === 'in-sync' });
+    if (!syncReady() && syncState.phase !== 'invite') render();
+  });
+  on('gate-merge', async () => { await mergeLocalIntoRealm(); });
+  on('gate-delete-local', async () => {
+    openSheet(`<h2>¿Borrar la copia local no compartida?</h2>
+      <p class="muted">Se borran solo los registros de este celular que no están en el
+      espacio FreeHell. Lo compartido y lo del otro celular no se toca.</p>
+      <button class="btn primary block" id="del-local-yes">Sí, borrar la copia local</button>
+      <button class="btn block" data-close style="margin-top:10px">Cancelar</button>`, (sheet) => {
+      sheet.querySelector('[data-close]').onclick = closeSheet;
+      sheet.querySelector('#del-local-yes').onclick = async () => {
+        try { closeSheet(); await deleteLocalUnassigned(); }
+        catch (e) { showError(e, 'No se pudo borrar la copia local'); }
+      };
+    });
+  });
+  on('gate-logout', async () => {
+    await db.cloud.logout();
+    syncState.user = null;
+    syncState.phase = 'login';
+    render();
+  });
+  $$('[data-gate-accept]', app).forEach((b) => {
+    b.onclick = async () => {
+      const inv = syncState.invites[Number(b.dataset.gateAccept)];
+      if (!inv) return;
+      try {
+        syncState.phase = 'downloading';
+        render();
+        if (['Axel', 'Mel'].includes(inv.name)) {
+          state.seller = inv.name;
+          localStorage.setItem('freehell-seller', inv.name);
+          await rememberSellerForEmail(userEmail(), inv.name);
+        }
+        await inv.accept();
+        await db.cloud.sync().catch(() => {});
+        await evaluateSyncAccess({ fromSync: syncState.cloud?.phase === 'in-sync' });
+      } catch (e) {
+        syncState.phase = 'invite';
+        render();
+        showError(e, 'No se pudo aceptar la invitación');
+      }
+    };
+  });
+  $$('[data-gate-reject]', app).forEach((b) => {
+    b.onclick = async () => {
+      const inv = syncState.invites[Number(b.dataset.gateReject)];
+      if (!inv) return;
+      try {
+        await inv.reject();
+        toast('Invitación rechazada.');
+        await evaluateSyncAccess();
+      } catch (e) { showError(e, 'No se pudo rechazar la invitación'); }
+    };
+  });
+}
+
+/* Login OTP con la interfaz de FreeHell (customLoginGui). */
+function renderLoginInteraction(ui) {
+  let root = document.getElementById('sync-root');
+  if (!root) {
+    root = document.createElement('div');
+    root.id = 'sync-root';
+    document.body.appendChild(root);
+  }
+  if (!ui) { root.innerHTML = ''; return; }
+  const alerts = (ui.alerts || []).map((a) => {
+    const known = {
+      INVALID_OTP: 'Ese código no es correcto o ya venció. Revisá el email y probá de nuevo.',
+      INVALID_EMAIL: 'Ese email no parece válido. Revisalo y probá de nuevo.',
+      LICENSE_LIMIT_REACHED: 'Se alcanzó el límite de usuarios de la base. Avisá antes de seguir.',
+      GENERIC_ERROR: 'Algo falló al iniciar sesión. Probá de nuevo.',
+    };
+    const msg = known[a.messageCode] || a.message || 'Algo falló al iniciar sesión. Probá de nuevo.';
+    return `<div class="error-box">${esc(msg)}</div>`;
+  }).join('');
+  const fields = Object.entries(ui.fields || {});
+  const title = ui.type === 'otp' ? 'Ingresá el código'
+    : ui.type === 'email' ? 'Iniciar sesión'
+    : ui.type === 'logout-confirmation' ? 'Cerrar sesión' : 'FreeHell';
+  const intro = ui.type === 'otp'
+    ? '<p class="muted">Te enviamos un código por email. Copialo acá para entrar.</p>'
+    : ui.type === 'email'
+      ? '<p class="muted">Escribí tu email y te enviamos un código para entrar, sin contraseña.</p>'
+      : '';
+  root.innerHTML = `<div class="sheet-scrim"></div>
+    <section class="sheet" role="dialog" aria-modal="true"><div class="sheet-grab"></div>
+      <h2>${esc(title)}</h2>${intro}${alerts}
+      ${fields.map(([name, f]) => `<div class="field">
+        <label>${esc(name === 'email' ? 'Email' : name === 'otp' ? 'Código del email' : (f.label || name))}</label>
+        <input class="input" data-login-field="${esc(name)}"
+          type="${name === 'email' ? 'email' : 'text'}"
+          inputmode="${name === 'email' ? 'email' : 'text'}"
+          autocomplete="${name === 'email' ? 'email' : 'one-time-code'}"
+          placeholder="${esc(f.placeholder || '')}"></div>`).join('')}
+      ${(ui.options || []).map((o, i) => `<button class="btn block" data-login-option="${i}"
+        style="margin-bottom:10px">${esc(o.styleHint === 'otp' || o.name === 'otp'
+          ? 'Continuar con mi email' : (o.displayName || 'Continuar'))}</button>`).join('')}
+      ${fields.length || !(ui.options || []).length
+        ? `<button class="btn primary block" id="login-submit">${esc(
+          ui.type === 'otp' ? 'Entrar' : ui.type === 'email' ? 'Enviarme el código' : 'Aceptar')}</button>` : ''}
+      ${ui.cancelLabel ? '<button class="btn block" id="login-cancel" style="margin-top:10px">Cancelar</button>' : ''}
+    </section>`;
+  const submit = () => {
+    const params = {};
+    $$('[data-login-field]', root).forEach((i) => {
+      params[i.dataset.loginField] = i.dataset.loginField === 'email'
+        ? i.value.trim().toLowerCase() : i.value.trim();
+    });
+    ui.onSubmit(params);
+  };
+  const submitBtn = root.querySelector('#login-submit');
+  if (submitBtn) submitBtn.onclick = submit;
+  $$('[data-login-option]', root).forEach((b) => {
+    b.onclick = () => {
+      const o = (ui.options || [])[Number(b.dataset.loginOption)];
+      if (o) ui.onSubmit({ [o.name]: o.value });
+    };
+  });
+  $$('[data-login-field]', root).forEach((i) => {
+    i.onkeydown = (ev) => { if (ev.key === 'Enter') submit(); };
+  });
+  const cancel = root.querySelector('#login-cancel');
+  if (cancel) cancel.onclick = () => ui.onCancel();
+  root.querySelector('[data-login-field]')?.focus();
+}
+
+let syncInitDone = false;
+function initSync() {
+  if (syncInitDone) return;
+  syncInitDone = true;
+  db.cloud.userInteraction.subscribe({
+    next: (ui) => renderLoginInteraction(ui),
+    error: (e) => showError(e, 'Error en la pantalla de inicio de sesión'),
+  });
+  db.cloud.currentUser.subscribe({
+    next: (user) => {
+      const was = isLoggedIn();
+      syncState.user = user || null;
+      if (isLoggedIn() && !was) {
+        evaluateSyncAccess().catch((e) => showError(e, 'No se pudo revisar la sincronización'));
+      } else if (!isLoggedIn() && syncState.phase !== 'checking') {
+        syncState.phase = 'login';
+        render();
+      }
+    },
+    error: (e) => showError(e, 'No se pudo leer la sesión'),
+  });
+  db.cloud.syncState.subscribe({
+    next: (cloud) => {
+      const prevPhase = syncState.cloud?.phase;
+      syncState.cloud = cloud || null;
+      updateSyncChipDom();
+      if (cloud?.phase === 'error' && prevPhase !== 'error' && syncReady()) {
+        toast('La sincronización falló. Los datos quedan en este celular y se reintenta solo.', { error: true });
+      }
+      if (cloud?.phase === 'in-sync' && syncState.phase === 'downloading') {
+        evaluateSyncAccess({ fromSync: true }).catch((e) => showError(e, 'No se pudo terminar de descargar'));
+      }
+    },
+    error: () => {},
+  });
+  db.cloud.invites.subscribe({
+    next: (invites) => {
+      syncState.invites = invites || [];
+      if (syncState.invites.length && isLoggedIn() && !syncReady()) {
+        syncState.phase = 'invite';
+        render();
+      } else if (syncState.invites.length && syncReady()) {
+        toast('Tenés una invitación pendiente en Cuenta y sincronización.');
+      }
+    },
+    error: () => {},
+  });
+  db.cloud.events.syncComplete.subscribe({
+    next: () => {
+      if (!syncReady()) return;
+      const sheetOpen = !!document.querySelector('#sheet-root .sheet');
+      const drawerOpen = !!document.querySelector('#drawer-root .drawer');
+      const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+      if (sheetOpen || drawerOpen || typing) {
+        syncState.pendingRemoteRefresh = true;
+        return;
+      }
+      refreshFromRemote();
+    },
+    error: () => {},
+  });
+  window.addEventListener('online', () => {
+    updateSyncChipDom();
+    if (isLoggedIn()) db.cloud.sync().catch(() => {});
+  });
+  window.addEventListener('offline', updateSyncChipDom);
+}
+
+async function refreshFromRemote() {
+  try {
+    await discoverRealm();
+    await loadData();
+    await processGoCuotas();
+    render();
+  } catch (e) {
+    showError(e, 'Llegaron datos nuevos pero no se pudieron mostrar');
+  }
+}
+
 /* ---------------- Exportar: respaldo, saldos iniciales, demo ---------------- */
 const ALL_TABLES = ['garments', 'categories', 'sales', 'jarMovements', 'settings',
   'orders', 'expenses', 'expenseCategories', 'loans'];
@@ -3150,9 +3873,16 @@ function decodeBlobs(value) {
 }
 
 async function exportBackup() {
-  const data = { app: 'freehell', version: 3, exportedAt: new Date().toISOString(), tables: {} };
+  const data = { app: 'freehell', version: 4, exportedAt: new Date().toISOString(), tables: {} };
   for (const t of ALL_TABLES) {
-    data.tables[t] = await encodeBlobs(await db[t].toArray());
+    if (t === 'settings') {
+      const shared = await db.sharedSettings.toArray();
+      data.tables.settings = shared.length
+        ? shared.map((r) => ({ key: r.key, value: r.value }))
+        : await db.settings.toArray();
+    } else {
+      data.tables[t] = await encodeBlobs(await db[t].toArray());
+    }
   }
   download(`freehell-respaldo-${todayKey()}.json`,
     new Blob([JSON.stringify(data)], { type: 'application/json' }));
@@ -3164,14 +3894,40 @@ async function importBackup(file) {
   try { data = JSON.parse(await file.text()); }
   catch { throw new Error('Ese archivo no es un respaldo válido de FreeHell.'); }
   if (data.app !== 'freehell' || !data.tables) throw new Error('Ese archivo no es un respaldo de FreeHell.');
-  await db.transaction('rw', ALL_TABLES.map((t) => db[t]), async () => {
-    for (const t of ALL_TABLES) {
+  const realmId = syncReady() ? syncState.realmId : null;
+  if (isLoggedIn() && !realmId)
+    throw new Error('Primero terminá de conectar el espacio FreeHell; después importá el respaldo.');
+  const decoded = {};
+  for (const t of ALL_TABLES) decoded[t] = decodeBlobs(data.tables[t] || []);
+  const hasDemo = BUSINESS_TABLES.some((t) => decoded[t].some((r) => r.demo));
+  if (hasDemo && (realmId || isLoggedIn()))
+    throw new Error('Ese respaldo contiene datos de prueba y no se puede importar con la sincronización activa.');
+  const tables = [...BUSINESS_TABLES.map((t) => db[t]), db.settings, db.sharedSettings];
+  await db.transaction('rw', tables, async () => {
+    for (const t of BUSINESS_TABLES) {
       await db[t].clear();
-      const rows = decodeBlobs(data.tables[t] || []);
+      const rows = decoded[t].map((r) => {
+        const row = { ...r };
+        delete row.realmId; delete row.owner;
+        if (realmId) { row.realmId = realmId; row.owner = null; }
+        return row;
+      });
       if (rows.length) await db[t].bulkAdd(rows);
     }
+    const settingValues = Object.fromEntries(
+      (decoded.settings || []).map((r) => [r.key, r.value]));
+    if (realmId) {
+      await db.sharedSettings.clear();
+      await db.sharedSettings.bulkAdd(sharedSettingRows(settingValues, realmId));
+      await db.settings.clear();
+    } else {
+      await db.settings.clear();
+      const rows = Object.entries(settingValues).map(([key, value]) => ({ key, value }));
+      if (rows.length) await db.settings.bulkAdd(rows);
+    }
   });
-  await seedIfEmpty();
+  if (realmId && (await db.categories.count()) === 0) await seedSharedIfEmpty(realmId);
+  else await seedIfEmpty();
 }
 
 async function loadDemo() {
@@ -3342,8 +4098,8 @@ async function clearDemo() {
 function openExport() {
   const bal = state.settings.initialBalances;
   openSheet(`<h2>Exportar y respaldo</h2>
-    <p class="small muted">En esta fase los datos viven en este celular. Descargá un respaldo
-    cada tanto: si se pierde el celular, con ese archivo se recupera todo.</p>
+    <p class="small muted">Los datos se sincronizan entre Axel y Mel. Igual descargá un
+    respaldo cada tanto: es una copia extra por si algo sale mal.</p>
     <button class="btn primary block" id="exp-download">${icon('share')}Descargar respaldo (JSON)</button>
     <button class="btn block" id="exp-import" style="margin-top:10px">Importar respaldo…</button>
     <input type="file" id="exp-file" accept="application/json,.json" hidden>
@@ -3357,8 +4113,9 @@ function openExport() {
     <button class="btn block" id="exp-save-balances">Guardar saldos iniciales</button>
 
     <h2>Datos de prueba</h2>
-    <p class="small muted">Prendas, ventas, pedidos, gastos, préstamos y frascos ficticios
-    para probar la app. Se borran sin tocar tus datos reales.</p>
+    <p class="small muted">Con la sincronización activa los datos de prueba están bloqueados
+    para que nunca se mezclen con los reales compartidos. Solo se pueden borrar si quedaron
+    de antes.</p>
     <div class="row">
       <button class="btn grow" id="exp-demo">Cargar datos de prueba</button>
       <button class="btn danger grow" id="exp-demo-clear">Borrar datos de prueba</button>
@@ -3373,8 +4130,9 @@ function openExport() {
       const file = fileInput.files?.[0];
       if (!file) return;
       openSheet(`<h2>¿Importar este respaldo?</h2>
-        <p class="muted">Reemplaza <b>todos</b> los datos actuales de este celular por los del archivo.
-        Si tenés datos reales acá, descargá primero un respaldo.</p>
+        <p class="muted">Reemplaza <b>todos</b> los datos por los del archivo.
+        ${syncReady() ? 'Como la app está sincronizada, el reemplazo se va a ver también en el otro celular.' : ''}
+        Si tenés datos reales, descargá primero un respaldo.</p>
         <button class="btn primary block" id="imp-yes">Sí, importar y reemplazar</button>
         <button class="btn block" id="imp-no" style="margin-top:10px">Cancelar</button>`, (s2) => {
         s2.querySelector('#imp-no').onclick = openExport;
@@ -3397,6 +4155,10 @@ function openExport() {
       } catch (e) { showError(e, 'No se pudieron guardar los saldos'); }
     };
     sheet.querySelector('#exp-demo').onclick = async () => {
+      if (isLoggedIn() || syncState.realmId) {
+        toast('Datos de prueba bloqueados con la sincronización activa: no se mezclan con los datos reales de Axel y Mel.', { error: true });
+        return;
+      }
       if (state.garments.some((g) => g.demo) || state.orders.some((o) => o.demo)) {
         toast('Los datos de prueba ya están cargados. Borralos antes de volver a cargarlos.', { error: true });
         return;
@@ -3424,9 +4186,10 @@ function openSeller() {
     <button class="btn block" data-close style="margin-top:14px">Cerrar</button>`, (sheet) => {
     sheet.querySelector('[data-close]').onclick = closeSheet;
     $$('[data-seller]', sheet).forEach((b) => {
-      b.onclick = () => {
+      b.onclick = async () => {
         state.seller = b.dataset.seller;
         localStorage.setItem('freehell-seller', state.seller);
+        await rememberSellerForEmail(userEmail(), state.seller);
         closeSheet(); render();
       };
     });
@@ -3456,6 +4219,11 @@ function bottomNav() {
   </nav>`;
 }
 function render() {
+  if (!syncReady()) {
+    $('#app').innerHTML = viewSyncGate();
+    bindSyncGate();
+    return;
+  }
   const views = {
     inicio: viewInicio,
     catalogo: viewCatalogo,
@@ -3531,6 +4299,7 @@ async function handleAction(action, el) {
     case 'drawer': openDrawer(); break;
     case 'theme': toggleTheme(); break;
     case 'seller': openSeller(); break;
+    case 'account': openAccount(); break;
     case 'nav': go(el.dataset.view); break;
     case 'go-vender': go('vender'); break;
     case 'go-catalogo': go('catalogo'); break;
@@ -3634,14 +4403,21 @@ async function handleAction(action, el) {
 
 /* ---------------- Arranque ---------------- */
 async function boot() {
+  initSync();
   try {
-    await seedIfEmpty();
+    // No se siembra nada en un celular nuevo: las categorías/ajustes bajan
+    // del espacio compartido al aceptar la invitación. Los datos locales
+    // previos se leen tal cual para respaldarlos o migrarlos al entrar.
     await loadData();
-    const credited = await processGoCuotas();
-    render();
-    if (credited.length) {
-      const total = credited.reduce((a, m) => a + m.amount, 0);
-      toast(`Go Cuotas acreditado: entraron ${money(total)} a Mercado Pago.`);
+    await refreshLocalSyncInfo();
+    render(); // pantalla de acceso mientras se confirma la sesión
+    // Dar tiempo a que Dexie Cloud emita la sesión guardada (también offline).
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    if (isLoggedIn()) await evaluateSyncAccess();
+    else {
+      syncState.phase = 'login';
+      await refreshLocalSyncInfo();
+      render();
     }
   } catch (e) {
     $('#app').innerHTML = `<main><div class="error-box" style="margin-top:32px">
@@ -3656,4 +4432,6 @@ async function boot() {
       console.warn('Service worker no registrado (la app igual funciona):', e));
   }
 }
+// Acceso de diagnóstico (consola): no se usa en la interfaz.
+window.__freehell = { db, syncState, evaluateSyncAccess, createRealmAndMigrate, inviteToRealm };
 boot();
